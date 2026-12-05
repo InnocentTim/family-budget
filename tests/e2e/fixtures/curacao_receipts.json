@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "description": "Zero-PII synthetic Curacao receipt corpus for E2E and parser contract tests",
+  "receipts": [
+    {
+      "id": "mangusa_eu_comma",
+      "language": "NL/EN",
+      "rawText": "MANGUSA HYPERMARKET\nCas Coraweg, Curacao\nDatum: 04-12-2026\nMelk Halfvol 1L           6,50\nBrood Volkoren            4,25\nKipfilet 1kg             24,75\nGroente Mix              18,00\nRijst 5kg                22,00\nHuishoudpakket           70,00\nOB 6%                     8,24\nTOTAAL XCG              145,50\nCONTANT                 200,00\nWISSELGELD               54,50\nDank u wel!",
+      "expected": {
+        "merchant": "Mangusa",
+        "total": 145.5,
+        "currency": "XCG",
+        "tax": 8.24,
+        "date": "2026-12-04",
+        "category": "groceries"
+      }
+    },
+    {
+      "id": "centrum_naf_dot",
+      "language": "EN/NL",
+      "rawText": "CENTRUM SUPERMARKET MAHAAI\nDate: 2026-12-03\nApples 1kg                8.50\nChicken Breast           26.25\nPasta & Sauce            14.00\nFresh Vegetables         34.00\nTOTAAL NAf               82.75\nCASH                    100.00\nCHANGE                   17.25",
+      "expected": {
+        "merchant": "Centrum",
+        "total": 82.75,
+        "currency": "ANG",
+        "date": "2026-12-03",
+        "category": "groceries"
+      }
+    },
+    {
+      "id": "panaderia_guilder_symbol",
+      "language": "PAP/NL",
+      "rawText": "PANADERIA DELICIA\nWillemstad, Curacao\n02/12/2026\nPan Franses               6,00\nPastechi Keshi           12,50\nBolo di Kashupete         6,00\nTotal ƒ                  24,50\nPago                     30,00\nKambio                    5,50",
+      "expected": {
+        "merchant": "Panaderia",
+        "total": 24.5,
+        "currency": "ANG",
+        "date": "2026-12-02",
+        "category": "groceries"
+      }
+    },
+    {
+      "id": "pagatinu_aqualectra",
+      "language": "EN/PAP",
+      "rawText": "PAGATINU / AQUALECTRA PREPAID\nDate: 2026-12-05\nMeter: 0412-0000-0000\nElectricity Top-Up 215 kWh\nTOTAL XCG               150.00\nToken: 1111-2222-3333-4444",
+      "expected": {
+        "merchant": "Pagatinu",
+        "merchantAliases": ["Aqualectra"],
+        "total": 150.0,
+        "currency": "XCG",
+        "date": "2026-12-05",
+        "category": "utilities",
+        "billMatch": "Elektrisidat"
+      }
+    },
+    {
+      "id": "botika_ang",
+      "language": "NL",
+      "rawText": "BOTIKA WILHELMINA\nDatum: 2026-12-01\nVitamine D3              22,50\nParacetamol               8,40\nBaby Lotion              18,00\nOB 6%                     2,77\nTOTAAL ANG               48,90",
+      "expected": {
+        "merchant": "Botika",
+        "total": 48.9,
+        "currency": "ANG",
+        "tax": 2.77,
+        "date": "2026-12-01",
+        "category": "health"
+      }
+    },
+    {
+      "id": "shell_curoil_cg",
+      "language": "EN/NL",
+      "rawText": "SHELL CURACAO / CUROIL\n2026-12-04\nUnleaded Fuel 38.5L      85.00\nTOTAL Cg                 85.00\nCARD                     85.00",
+      "expected": {
+        "merchant": "Shell",
+        "total": 85.0,
+        "currency": "XCG",
+        "date": "2026-12-04",
+        "category": "transport"
+      }
+    },
+    {
+      "id": "kooyman_ob9",
+      "language": "NL/EN",
+      "rawText": "KOOYMAN MEGASTORE\nZeelandia, Curacao\n2026-12-04\nLED Lampen 4-pack        39,95\nVerf Wit 5L              90,00\nOB 9%                    10,73\nTOTAAL XCG              129,95",
+      "expected": {
+        "merchant": "Kooyman",
+        "total": 129.95,
+        "currency": "XCG",
+        "tax": 10.73,
+        "date": "2026-12-04",
+        "category": "home"
+      }
+    },
+    {
+      "id": "flow_usd",
+      "language": "EN",
+      "rawText": "FLOW CURACAO\nBilling Date: 2026-12-01\nHome Fiber Internet Monthly\nTOTAL $                  65.00\nPAID BY CARD             65.00",
+      "expected": {
+        "merchant": "Flow",
+        "total": 65.0,
+        "currency": "USD",
+        "date": "2026-12-01",
+        "category": "utilities",
+        "billMatch": "WiFi"
+      }
+    },
+    {
+      "id": "multi_item_supermarket",
+      "language": "NL/EN",
+      "rawText": "MANGUSA SUPERMARKET\n2026-12-04\nMelk                      6.50\nBrood                     4.25\n2x Kaas                  18.00\nGroente                  14.00\nOB 6%                     0.65\nTOTAAL XCG               42.75\nCASH                     50.00\nCHANGE                    7.25",
+      "expected": {
+        "merchant": "Mangusa",
+        "total": 42.75,
+        "currency": "XCG",
+        "tax": 0.65,
+        "date": "2026-12-04",
+        "category": "groceries",
+        "minItems": 3
+      }
+    },
+    {
+      "id": "ob_tax_vs_change_edge",
+      "language": "NL/EN",
+      "rawText": "CENTRUM SUPERMARKET\n2026-12-04\nSUBTOTAAL                40.00\nOB 6%                     2.40\nOB 9%                     0.90\nTOTAAL TE BETALEN        43.30\nCONTANT / CASH          100.00\nWISSELGELD / CHANGE      56.70",
+      "expected": {
+        "merchant": "Centrum",
+        "total": 43.3,
+        "subtotal": 40.0,
+        "tax": 3.3,
+        "currency": "XCG",
+        "date": "2026-12-04",
+        "category": "groceries"
+      }
+    },
+    {
+      "id": "change_larger_than_total_edge",
+      "language": "NL",
+      "rawText": "BOTIKA CURACAO\n2026-12-04\nZonnebrand SPF50         35.25\nTOTAAL NAf               35.25\nCONTANT                 200.00\nWISSELGELD              164.75",
+      "expected": {
+        "merchant": "Botika",
+        "total": 35.25,
+        "currency": "ANG",
+        "date": "2026-12-04",
+        "category": "health"
+      }
+    }
+  ]
+}

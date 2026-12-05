@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Family Budget — Live Shared Tracker</title>
-  <meta name="description" content="Live-synced mobile family budget tracker for two phones. Add income, subtract expenses, track monthly bills and debt payoff in real time." />
-  <meta name="theme-color" content="#0F766E" />
+  <meta name="description" content="Live-synced mobile family budget, progressive groceries tracker, receipt scanner & database, monthly bills calendar, and debt payoff PWA for two phones." />
+  <meta name="theme-color" content="#006a67" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Family Budget" />
@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="toast-container" class="toast-container" data-testid="toast-container" aria-live="polite"></div>
 
   <div class="app-shell">
     <!-- Top Bar -->
@@ -39,70 +39,105 @@
       </div>
 
       <div class="top-controls">
-        <button id="user-switch-btn" class="pill-btn" type="button" title="Switch who is using this phone">
-          <span id="active-user-label">Husband</span>
+        <button id="user-switch-btn" data-testid="partner-switcher" class="pill-btn" type="button" title="Switch who is using this phone">
+          <span id="active-user-label" data-testid="active-partner-label">Husband</span>
         </button>
-        <button id="sync-status-btn" class="pill-btn" type="button" title="Live sync status & sharing">
+        <button id="sync-status-btn" data-testid="sync-status-btn" class="pill-btn" type="button" title="Live sync status & sharing">
           <span id="sync-dot" class="sync-dot connecting"></span>
-          <span id="sync-label">Syncing</span>
+          <span id="sync-label" data-testid="sync-status-label">Syncing</span>
         </button>
       </div>
     </header>
 
+    <!-- Shared Month Switcher Bar (visible on Home & Bills) -->
+    <div class="month-bar month-bar-global">
+      <div class="month-nav">
+        <button id="prev-month-btn" data-testid="prev-month-btn" class="icon-btn" type="button" aria-label="Previous month">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <span id="month-label" data-testid="month-label" class="month-label">Dec 2026</span>
+        <button id="next-month-btn" data-testid="next-month-btn" class="icon-btn" type="button" aria-label="Next month">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+
+      <button id="share-quick-btn" class="share-quick-btn" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        Share
+      </button>
+    </div>
+
     <!-- Main Content -->
     <main class="main-content">
-      <!-- TAB 1: HOME / ACTIVITY -->
+      <!-- TAB 1: HOME / PROGRESSIVE BUDGETS & ACTIVITY -->
       <section id="tab-home" class="tab-panel active" aria-label="Budget overview and activity">
-        <div class="month-bar">
-          <div class="month-nav">
-            <button id="prev-month-btn" class="icon-btn" type="button" aria-label="Previous month">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-            </button>
-            <span id="month-label" class="month-label">Dec 2026</span>
-            <button id="next-month-btn" class="icon-btn" type="button" aria-label="Next month">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
-            </button>
-          </div>
 
-          <button id="share-quick-btn" class="share-quick-btn" type="button">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-            Share Link
-          </button>
-        </div>
-
+        <!-- 5 Monthly KPIs Hero Card -->
         <div class="hero-card">
-          <div class="hero-label">Available Balance</div>
-          <div id="hero-balance" class="hero-balance tabular">XCG 0.00</div>
+          <div class="hero-top-row">
+            <div>
+              <div class="hero-label">Net Monthly Surplus</div>
+              <div id="kpi-surplus" data-testid="kpi-surplus" data-kpi="surplus" class="hero-balance tabular">XCG 0.00</div>
+            </div>
+            <div class="hero-partner-pills" id="hero-partner-split"></div>
+          </div>
 
-          <div class="hero-stats">
+          <div class="kpi-grid">
             <div class="stat-box">
-              <div class="stat-title"><span>▲</span> Added</div>
-              <div id="stat-income" class="stat-val in tabular">XCG 0.00</div>
+              <div class="stat-title"><span>▲</span> Income</div>
+              <div id="kpi-income" data-testid="kpi-income" data-kpi="income" class="stat-val in tabular">XCG 0.00</div>
             </div>
             <div class="stat-box">
-              <div class="stat-title"><span>▼</span> Subtracted</div>
-              <div id="stat-expense" class="stat-val out tabular">XCG 0.00</div>
+              <div class="stat-title"><span>📋</span> Planned Bills</div>
+              <div id="kpi-planned" data-testid="kpi-planned" data-kpi="planned" class="stat-val tabular">XCG 0.00</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-title"><span>✅</span> Paid So Far</div>
+              <div id="kpi-paid" data-testid="kpi-paid" data-kpi="paid" class="stat-val in tabular">XCG 0.00</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-title"><span>⏳</span> Left to Pay</div>
+              <div id="kpi-left" data-testid="kpi-left" data-kpi="left" class="stat-val out tabular">XCG 0.00</div>
             </div>
           </div>
 
-          <div class="action-row">
-            <button id="btn-add-income" class="action-btn add" type="button">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-              Add
+          <!-- 1-Tap Scan Receipt Primary CTA + Quick Add / Subtract -->
+          <div class="primary-cta-wrap">
+            <button id="btn-scan-receipt" data-testid="btn-scan-receipt" class="action-btn scan" type="button">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              Scan Receipt
             </button>
-            <button id="btn-sub-expense" class="action-btn subtract" type="button">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>
+          </div>
+          <div class="action-row">
+            <button id="btn-add-income" data-testid="btn-add-income" class="action-btn add" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Add Income
+            </button>
+            <button id="btn-sub-expense" data-testid="btn-sub-expense" class="action-btn subtract" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>
               Subtract
             </button>
           </div>
         </div>
 
+        <!-- Progressive Food & Variable Budgets -->
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Progressive Budgets</h2>
+            <div class="section-sub">Variable spend: <strong id="total-variable-spend" data-testid="total-variable-spend" class="tabular">XCG 0.00</strong></div>
+          </div>
+          <button id="btn-new-budget" data-testid="btn-new-budget" class="btn btn-sm" type="button">+ Budget</button>
+        </div>
+
+        <div id="progressive-budgets-container" data-testid="progressive-budgets" class="budgets-stack"></div>
+
+        <!-- Recent Activity -->
         <div class="section-header">
           <h2 class="section-title">Activity</h2>
           <span id="tx-count-label" class="brand-sub">0 entries</span>
         </div>
 
-        <div class="filter-row" id="activity-filters">
+        <div class="filter-row" id="activity-filters" data-testid="activity-filters">
           <button class="filter-chip active" data-filter="all" type="button">All</button>
           <button class="filter-chip" data-filter="expense" type="button">Subtracted</button>
           <button class="filter-chip" data-filter="income" type="button">Added</button>
@@ -110,70 +145,150 @@
           <button class="filter-chip" data-filter="partner2" id="filter-p2" type="button">Wife</button>
         </div>
 
-        <div id="tx-list-container"></div>
+        <div id="tx-list-container" data-testid="tx-list"></div>
       </section>
 
-      <!-- TAB 2: MONTHLY BILLS -->
-      <section id="tab-bills" class="tab-panel" aria-label="Monthly bills checklist">
+      <!-- TAB 2: RECEIPTS DATABASE -->
+      <section id="tab-receipts" class="tab-panel" aria-label="Searchable receipt database">
         <div class="section-header" style="margin-top: 2px;">
-          <h2 class="section-title">Monthly Bills — <span id="bills-month-name">Dec 2026</span></h2>
-          <button id="btn-new-bill" class="btn btn-primary btn-sm" type="button">+ New Bill</button>
+          <h2 class="section-title">Receipts Database</h2>
+          <button id="btn-receipts-scan" class="btn btn-primary btn-sm" type="button">+ Scan</button>
+        </div>
+
+        <div class="receipts-controls">
+          <input
+            id="receipts-search"
+            data-testid="receipts-search"
+            class="input"
+            type="search"
+            placeholder="Search store, item, notes..."
+            autocomplete="off"
+          />
+
+          <div class="receipts-filter-grid">
+            <select id="receipts-filter-month" data-testid="receipts-filter-month" class="select select-sm" aria-label="Filter by month">
+              <option value="all">All Months</option>
+            </select>
+            <select id="receipts-filter-category" data-testid="receipts-filter-category" class="select select-sm" aria-label="Filter by category">
+              <option value="all">All Categories</option>
+            </select>
+            <select id="receipts-filter-bill" data-testid="receipts-filter-bill" class="select select-sm" aria-label="Filter by linked bill">
+              <option value="all">All Bills</option>
+            </select>
+            <select id="receipts-filter-partner" data-testid="receipts-filter-partner" class="select select-sm" aria-label="Filter by partner">
+              <option value="all">All Partners</option>
+              <option value="partner1">Husband</option>
+              <option value="partner2">Wife</option>
+              <option value="joint">Joint</option>
+            </select>
+            <select id="receipts-filter-verified" data-testid="receipts-filter-verified" class="select select-sm" aria-label="Filter by verified status">
+              <option value="all">All Status</option>
+              <option value="verified">Verified</option>
+              <option value="unverified">Unverified</option>
+            </select>
+            <select id="receipts-sort" data-testid="receipts-sort" class="select select-sm" aria-label="Sort receipts">
+              <option value="newest">Date: Newest</option>
+              <option value="oldest">Date: Oldest</option>
+              <option value="amount_desc">Amount: High to Low</option>
+              <option value="amount_asc">Amount: Low to High</option>
+            </select>
+          </div>
+
+          <div class="receipts-summary-bar">
+            <div class="receipts-summary-metrics">
+              <span class="badge-pill"><span id="receipts-count" data-testid="receipts-count" class="tabular">0</span> receipts</span>
+              <span class="receipts-subtotal-wrap">Total: <strong id="receipts-subtotal" data-testid="receipts-subtotal" class="tabular">XCG 0.00</strong></span>
+            </div>
+            <button id="btn-reset-receipt-filters" data-testid="btn-reset-receipt-filters" class="btn btn-sm" type="button">Reset</button>
+          </div>
+        </div>
+
+        <div id="receipts-empty" data-testid="receipts-empty" class="empty-state" style="display: none;">
+          <div class="empty-icon">🧾</div>
+          <strong>No matching receipts</strong>
+          <span>Scan a receipt or adjust your search and filters.</span>
+        </div>
+
+        <div id="receipts-list" data-testid="receipts-list" class="receipts-list"></div>
+      </section>
+
+      <!-- TAB 3: MONTHLY BILLS & DUAL-VIEW CALENDAR -->
+      <section id="tab-bills" class="tab-panel" aria-label="Monthly bills and calendar">
+        <div class="section-header" style="margin-top: 2px;">
+          <h2 class="section-title">Bills — <span id="bills-month-name">Dec 2026</span></h2>
+          <div class="btn-row-tight">
+            <button id="btn-load-templates" class="btn btn-sm" type="button" title="Load common Curaçao household bills">Templates</button>
+            <button id="btn-new-bill" data-testid="btn-new-bill" class="btn btn-primary btn-sm" type="button">+ New Bill</button>
+          </div>
+        </div>
+
+        <div class="bills-status-row">
+          <span id="bills-status-badge" data-testid="bills-status-badge" class="status-pill pending">Pending</span>
         </div>
 
         <div class="summary-strip">
           <div class="mini-card">
             <div class="mini-card-label">Planned</div>
-            <div id="bills-planned" class="mini-card-val tabular">0.00</div>
+            <div id="bills-planned" data-testid="bills-planned" class="mini-card-val tabular">0.00</div>
           </div>
           <div class="mini-card">
             <div class="mini-card-label">Paid</div>
-            <div id="bills-paid" class="mini-card-val tabular" style="color: var(--emerald);">0.00</div>
+            <div id="bills-paid" data-testid="bills-paid" class="mini-card-val tabular" style="color: var(--emerald);">0.00</div>
           </div>
           <div class="mini-card">
             <div class="mini-card-label">Left</div>
-            <div id="bills-left" class="mini-card-val tabular" style="color: var(--coral);">0.00</div>
+            <div id="bills-left" data-testid="bills-left" class="mini-card-val tabular" style="color: var(--coral);">0.00</div>
           </div>
         </div>
 
+        <!-- 3-Way Bills View Switcher -->
+        <div class="segmented three" id="bills-view-switcher" role="tablist" aria-label="Bills display mode">
+          <button type="button" class="seg-btn active" data-bills-view="list" data-testid="bills-view-list" role="tab" aria-selected="true">List</button>
+          <button type="button" class="seg-btn" data-bills-view="calendar" data-testid="bills-view-calendar" role="tab" aria-selected="false">Calendar</button>
+          <button type="button" class="seg-btn" data-bills-view="timeline" data-testid="bills-view-timeline" role="tab" aria-selected="false">Timeline</button>
+        </div>
+
         <div id="bills-list-container"></div>
+        <div id="bills-calendar-grid" data-testid="bills-calendar-grid" class="calendar-wrap" style="display: none;"></div>
+        <div id="bills-timeline" data-testid="bills-timeline" class="timeline-wrap" style="display: none;"></div>
       </section>
 
-      <!-- TAB 3: DEBT PAYOFF -->
+      <!-- TAB 4: DEBT PAYOFF -->
       <section id="tab-debt" class="tab-panel" aria-label="Debt payoff tracker">
         <div class="section-header" style="margin-top: 2px;">
           <h2 class="section-title">Debt Payoff</h2>
-          <button id="btn-new-debt" class="btn btn-primary btn-sm" type="button">+ Add Debt</button>
+          <button id="btn-new-debt" data-testid="btn-new-debt" class="btn btn-primary btn-sm" type="button">+ Add Debt</button>
         </div>
         <div id="debt-list-container"></div>
       </section>
 
-      <!-- TAB 4: SYNC & SETTINGS -->
+      <!-- TAB 5: SYNC & SETTINGS -->
       <section id="tab-settings" class="tab-panel" aria-label="Live sync and settings">
         <div class="settings-card">
           <h2>Live Sync Between Phones</h2>
           <p class="settings-desc">
-            Both phones stay synced in real time with end-to-end encryption. Send the invite link to your wife — when she opens it, any add or subtract appears live on both screens.
+            Both phones stay synced in real time with end-to-end encryption. Send the invite link to your partner — when opened, every receipt, budget, and bill update appears live on both screens.
           </p>
 
           <div class="room-code-box">
             <div>
               <div style="font-size: 11px; color: var(--ink-muted); font-weight: 600;">FAMILY ROOM CODE</div>
-              <div id="settings-room-code" class="room-code-text">FAM-XXXX-XXXX</div>
+              <div id="settings-room-code" data-testid="settings-room-code" class="room-code-text">FAM-XXXX-XXXX</div>
             </div>
             <button id="btn-copy-code" class="btn btn-sm" type="button">Copy</button>
           </div>
 
           <div class="btn-row">
             <button id="btn-share-link" class="btn btn-primary btn-block" type="button">
-              Share Live Link with Wife
+              Share Live Link with Partner
             </button>
           </div>
 
           <div class="field" style="margin-top: 14px;">
             <label for="join-room-input">Join an Existing Room (paste code or link)</label>
             <div class="btn-row">
-              <input id="join-room-input" class="input" style="flex: 1;" type="text" placeholder="FAM-XXXX-XXXX or invite link" />
-              <button id="btn-join-room" class="btn btn-dark" type="button">Join</button>
+              <input id="join-room-input" data-testid="join-room-input" class="input" style="flex: 1;" type="text" placeholder="FAM-XXXX-XXXX or invite link" />
+              <button id="btn-join-room" data-testid="btn-join-room" class="btn btn-dark" type="button">Join</button>
             </div>
           </div>
         </div>
@@ -185,85 +300,113 @@
           <div class="inline-row">
             <div class="field">
               <label for="input-partner1">Partner 1 Name</label>
-              <input id="input-partner1" class="input" type="text" maxlength="24" placeholder="Husband" />
+              <input id="input-partner1" data-testid="input-partner1" class="input" type="text" maxlength="24" placeholder="Husband" />
             </div>
             <div class="field">
               <label for="input-partner2">Partner 2 Name</label>
-              <input id="input-partner2" class="input" type="text" maxlength="24" placeholder="Wife" />
+              <input id="input-partner2" data-testid="input-partner2" class="input" type="text" maxlength="24" placeholder="Wife" />
             </div>
           </div>
 
           <div class="inline-row">
             <div class="field">
               <label for="select-this-phone">Who is on THIS phone?</label>
-              <select id="select-this-phone" class="select">
+              <select id="select-this-phone" data-testid="select-this-phone" class="select">
                 <option value="partner1">Partner 1</option>
                 <option value="partner2">Partner 2</option>
               </select>
             </div>
             <div class="field">
               <label for="select-currency">Currency</label>
-              <select id="select-currency" class="select">
+              <select id="select-currency" data-testid="select-currency" class="select">
                 <option value="XCG">XCG (Caribbean Guilder)</option>
+                <option value="ANG">ANG (NAf)</option>
                 <option value="USD">USD ($)</option>
                 <option value="EUR">EUR (€)</option>
-                <option value="ANG">ANG (NAf)</option>
                 <option value="GBP">GBP (£)</option>
               </select>
             </div>
           </div>
 
-          <button id="btn-save-profile" class="btn btn-dark btn-block" type="button">Save Profile</button>
+          <button id="btn-save-profile" data-testid="btn-save-profile" class="btn btn-dark btn-block" type="button">Save Profile</button>
+        </div>
+
+        <div class="settings-card">
+          <h2>Optional Vision OCR (Device-Local)</h2>
+          <p class="settings-desc">
+            Built-in on-device OCR works offline for free. Optionally add your own OpenAI or Gemini API key for faster vision parsing. Saved only on this phone — never synced.
+          </p>
+          <div class="inline-row">
+            <div class="field">
+              <label for="select-byok-provider">Provider</label>
+              <select id="select-byok-provider" class="select">
+                <option value="openai">OpenAI (gpt-4o-mini)</option>
+                <option value="gemini">Google Gemini (2.0 Flash)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="input-byok-key">API Key</label>
+              <input id="input-byok-key" class="input" type="password" placeholder="sk-... or AIza..." autocomplete="off" />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btn-save-byok" class="btn btn-sm" type="button">Save Key Locally</button>
+            <button id="btn-clear-byok" class="btn btn-sm" type="button">Clear Key</button>
+          </div>
         </div>
 
         <div class="settings-card">
           <h2>Backup &amp; Optional Private Cloud</h2>
           <p class="settings-desc">
-            Your data is saved offline on both phones and synced live automatically. You can also export a backup file or connect your own Firebase Realtime Database URL.
+            Your data is saved offline on both phones and synced live automatically. You can also export a JSON backup or connect your own Firebase Realtime Database URL.
           </p>
 
           <div class="field">
             <label for="input-firebase-url">Optional Firebase RTDB URL</label>
             <div class="btn-row">
-              <input id="input-firebase-url" class="input" style="flex: 1;" type="url" placeholder="https://your-app-default-rtdb.firebaseio.com" />
-              <button id="btn-save-firebase" class="btn" type="button">Connect</button>
+              <input id="input-firebase-url" data-testid="input-firebase-url" class="input" style="flex: 1;" type="url" placeholder="https://your-app-default-rtdb.firebaseio.com" />
+              <button id="btn-save-firebase" data-testid="btn-save-firebase" class="btn" type="button">Connect</button>
             </div>
             <div class="helper-note">Leave blank to use built-in zero-setup live sync.</div>
           </div>
 
           <div class="btn-row" style="margin-top: 12px;">
-            <button id="btn-export-json" class="btn btn-sm" type="button">Export Backup</button>
+            <button id="btn-export-json" data-testid="btn-export-json" class="btn btn-sm" type="button">Export Backup</button>
             <label class="btn btn-sm" style="cursor: pointer;">
               Import Backup
-              <input id="input-import-json" type="file" accept="application/json" hidden />
+              <input id="input-import-json" data-testid="input-import-json" type="file" accept="application/json" hidden />
             </label>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- Bottom Navigation -->
+    <!-- Bottom Navigation (5 Tabs) -->
     <nav class="bottom-nav" aria-label="Main navigation">
-      <button class="nav-item active" data-tab="home" type="button">
+      <button class="nav-item active" data-tab="home" data-testid="nav-home" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
-        <span>Budget</span>
+        <span>Home</span>
       </button>
-      <button class="nav-item" data-tab="bills" type="button">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <button class="nav-item" data-tab="receipts" data-testid="nav-receipts" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8"/><path d="M8 11h8"/><path d="M8 15h5"/></svg>
+        <span>Receipts</span>
+      </button>
+      <button class="nav-item" data-tab="bills" data-testid="nav-bills" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         <span>Bills</span>
       </button>
-      <button class="nav-item" data-tab="debt" type="button">
+      <button class="nav-item" data-tab="debt" data-testid="nav-debt" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
         <span>Debt</span>
       </button>
-      <button class="nav-item" data-tab="settings" type="button">
+      <button class="nav-item" data-tab="settings" data-testid="nav-sync" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span>Sync</span>
       </button>
     </nav>
   </div>
 
-  <!-- BOTTOM SHEET: ADD / SUBTRACT TRANSACTION -->
+  <!-- BOTTOM SHEET 1: ADD / SUBTRACT TRANSACTION -->
   <div id="tx-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="tx-sheet-title">
       <div class="sheet-handle"></div>
@@ -272,11 +415,11 @@
         <button id="tx-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
       </div>
 
-      <form id="tx-form">
+      <form id="tx-form" novalidate>
         <input type="hidden" id="tx-id" />
 
         <div class="segmented" id="tx-type-toggle">
-          <button type="button" class="seg-btn" data-type="income">+ Add Money</button>
+          <button type="button" class="seg-btn" data-type="income">+ Add Income</button>
           <button type="button" class="seg-btn active out" data-type="expense">− Subtract</button>
         </div>
 
@@ -286,8 +429,16 @@
         </div>
 
         <div class="field">
-          <label>Category</label>
-          <div id="tx-category-chips" class="cat-grid"></div>
+          <label for="tx-category">Category</label>
+          <select id="tx-category" class="select"></select>
+          <div id="tx-category-chips" class="cat-grid" style="margin-top: 8px;"></div>
+        </div>
+
+        <div class="field" id="tx-budget-field">
+          <label for="tx-budget-select">Progressive Budget (optional)</label>
+          <select id="tx-budget-select" class="select">
+            <option value="">Auto-match by category</option>
+          </select>
         </div>
 
         <div class="field">
@@ -314,7 +465,223 @@
     </div>
   </div>
 
-  <!-- BOTTOM SHEET: ADD / EDIT BILL -->
+  <!-- BOTTOM SHEET 2: NEW / EDIT PROGRESSIVE BUDGET -->
+  <div id="budget-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="budget-sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="budget-sheet-title" class="sheet-title">New Progressive Budget</h3>
+        <button id="budget-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="budget-form" novalidate>
+        <input type="hidden" id="budget-id" />
+        <div class="field">
+          <label for="budget-name">Budget Name</label>
+          <input id="budget-name" class="input" type="text" maxlength="50" placeholder="e.g., Food &amp; Groceries, Fuel, Kids" required />
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="budget-limit">Monthly Limit</label>
+            <input id="budget-limit" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="700.00" required />
+          </div>
+          <div class="field">
+            <label for="budget-category">Category</label>
+            <select id="budget-category" class="select"></select>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button id="budget-delete-btn" class="btn btn-danger" type="button" style="display: none;">Delete</button>
+          <button class="btn btn-primary" style="flex: 1;" type="submit">Save Budget</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 3: RECEIPT SCANNER & REVIEW -->
+  <div id="receipt-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="receipt-sheet" data-testid="receipt-sheet" class="sheet sheet-tall" role="dialog" aria-modal="true" aria-labelledby="receipt-sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="receipt-sheet-title" class="sheet-title">Scan &amp; Log Receipt</h3>
+        <button id="receipt-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="segmented" role="tablist" aria-label="Receipt capture mode">
+        <button id="scan-mode-photo" data-testid="scan-mode-photo" class="seg-btn active" type="button" role="tab" aria-selected="true">📷 Photo / Camera</button>
+        <button id="scan-mode-paste" data-testid="scan-mode-paste" class="seg-btn" type="button" role="tab" aria-selected="false">📋 Paste Text</button>
+      </div>
+
+      <!-- Mode 1: Photo / Camera -->
+      <div id="scan-pane-photo" class="scan-pane">
+        <div class="capture-actions">
+          <label class="btn btn-primary capture-btn" for="receipt-camera-input">
+            📷 Take Photo
+            <input id="receipt-camera-input" data-testid="receipt-camera-input" type="file" accept="image/*" capture="environment" hidden />
+          </label>
+          <label class="btn capture-btn" for="receipt-file-input">
+            🖼️ Upload Photo
+            <input id="receipt-file-input" data-testid="receipt-file-input" type="file" accept="image/*" hidden />
+          </label>
+        </div>
+        <div id="receipt-preview-wrap" class="receipt-preview-wrap" style="display: none;">
+          <img id="receipt-scan-preview" class="receipt-scan-preview" alt="Receipt preview" />
+        </div>
+      </div>
+
+      <!-- Mode 2: Paste Text -->
+      <div id="scan-pane-paste" class="scan-pane" style="display: none;">
+        <div class="field" style="margin-bottom: 8px;">
+          <label for="receipt-paste-input">Paste receipt text (supermarket, utility, WhatsApp receipt)</label>
+          <textarea id="receipt-paste-input" data-testid="receipt-paste-input" class="input textarea" rows="4" placeholder="Mangusa Hypermarket&#10;Melk 2x 6.50&#10;TOTAAL XCG 45.25"></textarea>
+        </div>
+        <button id="btn-parse-receipt-text" data-testid="btn-parse-receipt-text" class="btn btn-dark btn-block btn-sm" type="button">Parse Receipt Text</button>
+      </div>
+
+      <!-- Non-blocking OCR Progress -->
+      <div id="ocr-progress" data-testid="ocr-progress" class="ocr-progress" style="display: none;">
+        <div class="ocr-progress-head">
+          <span id="ocr-progress-label">Reading receipt…</span>
+          <span id="ocr-progress-pct" class="tabular">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="ocr-progress-fill" class="progress-fill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <!-- Smart Suggestions -->
+      <div id="receipt-suggestions" data-testid="receipt-suggestions" class="suggestions-box" style="display: none;"></div>
+
+      <!-- Live Progressive Budget Impact Preview -->
+      <div id="receipt-budget-preview" data-testid="receipt-budget-preview" class="budget-preview-box" style="display: none;"></div>
+
+      <!-- Parsed Line Items -->
+      <div id="receipt-items-preview" class="parsed-items-box" style="display: none;"></div>
+
+      <!-- Review & Save Form -->
+      <form id="receipt-form" novalidate>
+        <div class="field">
+          <label for="receipt-merchant">Store / Merchant</label>
+          <input id="receipt-merchant" data-testid="receipt-merchant" class="input" type="text" maxlength="80" placeholder="e.g., Mangusa, Centrum, Aqualectra" required />
+        </div>
+
+        <div class="inline-row">
+          <div class="field">
+            <label for="receipt-amount">Total Amount</label>
+            <input id="receipt-amount" data-testid="receipt-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required />
+          </div>
+          <div class="field">
+            <label for="receipt-date">Date</label>
+            <input id="receipt-date" data-testid="receipt-date" class="input" type="date" required />
+          </div>
+        </div>
+
+        <div class="inline-row">
+          <div class="field">
+            <label for="receipt-category">Category</label>
+            <select id="receipt-category" data-testid="receipt-category" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="receipt-who">Paid By</label>
+            <select id="receipt-who" class="select"></select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="receipt-budget-select">Progressive Budget</label>
+          <select id="receipt-budget-select" data-testid="receipt-budget-select" class="select">
+            <option value="">None (Category only)</option>
+          </select>
+        </div>
+
+        <div class="inline-row">
+          <div class="field">
+            <label for="receipt-bill-select">Count Toward Bill</label>
+            <select id="receipt-bill-select" data-testid="receipt-bill-select" class="select">
+              <option value="">None</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="receipt-bill-action">Bill Action</label>
+            <select id="receipt-bill-action" data-testid="receipt-bill-action" class="select">
+              <option value="none">Do not apply</option>
+              <option value="partial">Count as Partial Payment</option>
+              <option value="full">Mark Bill Paid in Full</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="receipt-notes">Notes (optional)</label>
+          <input id="receipt-notes" data-testid="receipt-notes" class="input" type="text" maxlength="120" placeholder="Weekly groceries, receipt ref..." />
+        </div>
+
+        <button id="btn-save-receipt" data-testid="btn-save-receipt" class="btn btn-primary btn-block" type="submit">
+          Save Receipt &amp; Sync Live
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 4: RECEIPT DETAIL & INLINE EDIT MODAL -->
+  <div id="receipt-detail-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="receipt-detail-modal" data-testid="receipt-detail-modal" class="sheet sheet-tall" role="dialog" aria-modal="true" aria-labelledby="receipt-detail-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="receipt-detail-title" class="sheet-title">Receipt Details</h3>
+        <button id="receipt-detail-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div id="receipt-detail-img-wrap" class="detail-img-wrap" style="display: none;">
+        <img id="receipt-detail-img" data-testid="receipt-detail-img" class="detail-img" alt="Stored receipt photo" />
+      </div>
+
+      <div id="receipt-detail-meta" class="detail-meta"></div>
+      <div id="receipt-detail-items" class="parsed-items-box" style="display: none;"></div>
+
+      <div class="btn-row" style="margin: 12px 0;">
+        <button id="btn-edit-receipt" data-testid="btn-edit-receipt" class="btn btn-sm" style="flex: 1;" type="button">Edit Receipt</button>
+        <button id="btn-delete-receipt" data-testid="btn-delete-receipt" class="btn btn-danger btn-sm" type="button">Delete</button>
+      </div>
+
+      <form id="receipt-detail-edit-form" style="display: none;" novalidate>
+        <input type="hidden" id="detail-edit-id" />
+        <div class="field">
+          <label for="detail-receipt-merchant">Store / Merchant</label>
+          <input id="detail-receipt-merchant" data-testid="receipt-merchant" class="input" type="text" maxlength="80" required />
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="detail-receipt-amount">Amount</label>
+            <input id="detail-receipt-amount" data-testid="receipt-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" required />
+          </div>
+          <div class="field">
+            <label for="detail-receipt-date">Date</label>
+            <input id="detail-receipt-date" class="input" type="date" required />
+          </div>
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="detail-receipt-category">Category</label>
+            <select id="detail-receipt-category" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="detail-receipt-notes">Notes</label>
+            <input id="detail-receipt-notes" class="input" type="text" maxlength="120" />
+          </div>
+        </div>
+        <label class="checkbox-row" for="receipt-verified">
+          <input id="receipt-verified" data-testid="receipt-verified" type="checkbox" />
+          <span>Mark receipt as verified</span>
+        </label>
+        <button id="btn-detail-save-receipt" data-testid="btn-save-receipt" class="btn btn-primary btn-block" style="margin-top: 10px;" type="submit">
+          Save Changes
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 5: ADD / EDIT BILL -->
   <div id="bill-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="bill-sheet-title">
       <div class="sheet-handle"></div>
@@ -323,11 +690,11 @@
         <button id="bill-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
       </div>
 
-      <form id="bill-form">
+      <form id="bill-form" novalidate>
         <input type="hidden" id="bill-id" />
         <div class="field">
           <label for="bill-name">Bill Name</label>
-          <input id="bill-name" class="input" type="text" maxlength="50" placeholder="e.g., Rent, Electricity, Daycare" required />
+          <input id="bill-name" class="input" type="text" maxlength="50" placeholder="e.g., Rent, Aqualectra, Daycare" required />
         </div>
         <div class="inline-row">
           <div class="field">
@@ -335,13 +702,19 @@
             <input id="bill-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required />
           </div>
           <div class="field">
-            <label for="bill-due">Due Day</label>
-            <input id="bill-due" class="input" type="text" maxlength="12" placeholder="e.g., 25th or EOM" />
+            <label for="bill-due-day">Due Day (1–31 or EOM)</label>
+            <input id="bill-due-day" class="input" type="text" maxlength="12" placeholder="e.g., 15 or EOM" />
           </div>
         </div>
-        <div class="field">
-          <label for="bill-who">Paid By</label>
-          <select id="bill-who" class="select"></select>
+        <div class="inline-row">
+          <div class="field">
+            <label for="bill-category">Category</label>
+            <select id="bill-category" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="bill-who">Paid By</label>
+            <select id="bill-who" class="select"></select>
+          </div>
         </div>
         <div class="btn-row" style="margin-top: 10px;">
           <button id="bill-delete-btn" class="btn btn-danger" type="button" style="display: none;">Delete</button>
@@ -351,7 +724,38 @@
     </div>
   </div>
 
-  <!-- BOTTOM SHEET: ADD DEBT -->
+  <!-- BOTTOM SHEET 6: PARTIAL BILL PAYMENT -->
+  <div id="bill-partial-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="bill-partial-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="bill-partial-title" class="sheet-title">Log Partial Bill Payment</h3>
+        <button id="bill-partial-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="bill-partial-form" novalidate>
+        <input type="hidden" id="bill-partial-id" />
+        <p id="bill-partial-subtitle" class="settings-desc" style="margin-bottom: 12px;"></p>
+        <div class="field">
+          <label for="bill-partial-amount">Payment Amount</label>
+          <input id="bill-partial-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required />
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="bill-partial-date">Date</label>
+            <input id="bill-partial-date" class="input" type="date" required />
+          </div>
+          <div class="field">
+            <label for="bill-partial-note">Note (optional)</label>
+            <input id="bill-partial-note" class="input" type="text" maxlength="80" placeholder="e.g., Pagatinu top-up" />
+          </div>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Save Partial Payment</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 7: ADD / EDIT DEBT -->
   <div id="debt-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="debt-sheet-title">
       <div class="sheet-handle"></div>
@@ -360,26 +764,59 @@
         <button id="debt-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
       </div>
 
-      <form id="debt-form">
+      <form id="debt-form" novalidate>
         <input type="hidden" id="debt-id" />
         <div class="field">
           <label for="debt-name">Debt Name</label>
-          <input id="debt-name" class="input" type="text" maxlength="50" placeholder="e.g., Omni Loan, Credit Card" required />
+          <input id="debt-name" class="input" type="text" maxlength="50" placeholder="e.g., Auto Loan, Credit Card" required />
         </div>
         <div class="inline-row">
           <div class="field">
-            <label for="debt-total">Starting Balance</label>
-            <input id="debt-total" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required />
+            <label for="debt-starting-balance">Starting Balance</label>
+            <input id="debt-starting-balance" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" required />
           </div>
           <div class="field">
-            <label for="debt-monthly">Monthly Plan</label>
-            <input id="debt-monthly" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" />
+            <label for="debt-monthly-plan">Monthly Plan</label>
+            <input id="debt-monthly-plan" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" />
           </div>
         </div>
         <div class="btn-row" style="margin-top: 10px;">
           <button id="debt-delete-btn" class="btn btn-danger" type="button" style="display: none;">Delete</button>
           <button class="btn btn-primary" style="flex: 1;" type="submit">Save Debt</button>
         </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 8: LOG DEBT PAYMENT (REPLACES window.prompt) -->
+  <div id="debt-pay-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="debt-pay-sheet" data-testid="debt-pay-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="debt-pay-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="debt-pay-title" class="sheet-title">Log Debt Payment</h3>
+        <button id="debt-pay-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="debt-pay-form" novalidate>
+        <input type="hidden" id="debt-pay-id" />
+        <p id="debt-pay-subtitle" class="settings-desc" style="margin-bottom: 12px;"></p>
+        <div class="inline-row">
+          <div class="field">
+            <label for="debt-pay-amount">Planned Payment</label>
+            <input id="debt-pay-amount" data-testid="debt-pay-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00" required />
+          </div>
+          <div class="field">
+            <label for="debt-pay-extra">Extra Principal</label>
+            <input id="debt-pay-extra" data-testid="debt-pay-extra" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" value="0" placeholder="0.00" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="debt-pay-note">Note (optional)</label>
+          <input id="debt-pay-note" class="input" type="text" maxlength="80" placeholder="e.g., Monthly installment" />
+        </div>
+        <button id="btn-debt-pay-save" data-testid="btn-debt-pay-save" class="btn btn-primary btn-block" type="submit">
+          Save Payment &amp; Sync Live
+        </button>
       </form>
     </div>
   </div>

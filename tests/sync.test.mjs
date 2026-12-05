@@ -29,11 +29,15 @@ async function runTests() {
 
   const sample = { senderId: 'dev_1', state: { balance: 1234.56, note: 'Groceries 🛒' } };
   const encrypted = await encryptPayload(room, sample);
-  assert.ok(encrypted.startsWith('v1:'), 'Encrypted payload prefix');
+  assert.match(encrypted, /^v[12]:/, 'Encrypted payload prefix');
   assert.ok(!encrypted.includes('Groceries'), 'Plaintext must not appear in ciphertext');
 
   const decrypted = await decryptPayload(room, encrypted);
   assert.deepEqual(decrypted, sample, 'Decrypt round-trip matches');
+
+  const encryptedV1 = await encryptPayload(room, sample, { compress: false });
+  assert.ok(encryptedV1.startsWith('v1:'), 'Uncompressed payload uses v1: prefix');
+  assert.deepEqual(await decryptPayload(room, encryptedV1), sample, 'v1 decrypt round-trip matches');
 
   await assert.rejects(
     () => decryptPayload('FAM-WRONG-CODE', encrypted),

@@ -1,6 +1,7 @@
 /**
  * Lightweight, zero-dependency MQTT 3.1.1 over WebSockets client.
- * Supports CONNECT, SUBSCRIBE, PUBLISH (with retain), PINGREQ, automatic
+ * Supports CONNECT, single & multi-topic SUBSCRIBE, PUBLISH (with retain),
+ * split-channel topic routing (`state`, `img/+`, `req`), PINGREQ, automatic
  * broker failover, and instant mobile reconnect on visibility/network changes.
  */
 
@@ -12,6 +13,15 @@ export const DEFAULT_BROKERS = [
   'wss://broker.hivemq.com:8884/mqtt',
   'wss://test.mosquitto.org:8081/mqtt',
 ];
+
+export function buildRoomTopics(topicHash) {
+  const base = `familybudget/v1/${topicHash}`;
+  const state = `${base}/state`;
+  const imgPrefix = `${base}/img/`;
+  const imgWildcard = `${base}/img/+`;
+  const req = `${base}/req`;
+  return { state, imgPrefix, imgWildcard, req, all: [state, imgWildcard, req] };
+}
 
 export function encodeRemainingLength(length) {
   const out = [];
@@ -74,11 +84,20 @@ export function buildConnectPacket(clientId, keepAliveSec = 30) {
   return concatBytes([header, body]);
 }
 
-export function buildSubscribePacket(packetId, topic) {
+export function buildSubscribePacket(packetId, topicOrTopics) {
+  const topicList = Array.isArray(topicOrTopics)
+    ? topicOrTopics.filter(Boolean)
+    : [topicOrTopics].filter(Boolean);
+  if (topicList.length === 0) {
+    throw new Error('At least one MQTT topic is required.');
+  }
+
   const pid = new Uint8Array([(packetId >> 8) & 0xff, packetId & 0xff]);
-  const topicBytes = encodeMqttString(topic);
-  const qos = new Uint8Array([0x00]); // QoS 0
-  const body = concatBytes([pid, topicBytes, qos]);
+  const parts = [pid];
+  for (const topic of topicList) {
+    parts.push(encodeMqttString(topic), new Uint8Array([0x00])); // QoS 0
+  }
+  const body = concatBytes(parts);
   const header = new Uint8Array([0x82, ...encodeRemainingLength(body.length)]);
   return concatBytes([header, body]);
 }
@@ -121,17 +140,21 @@ export function parsePackets(buffer) {
     } else if (type === 13) {
       // PINGRESP
       packets.push({ type: 'PINGRESP' });
-    } else if (type === 3) {
+    } else if (type === 3 && body.length >= 2) {
       // PUBLISH
       const qos = (firstByte >> 1) & 0x03;
       const retain = (firstByte & 0x01) === 1;
       const topicLen = (body[0] << 8) | body[1];
       let pos = 2;
-      const topic = textDecoder.decode(body.subarray(pos, pos + topicLen));
-      pos += topicLen;
-      if (qos > 0) pos += 2; // skip packet identifier for QoS 1/2
-      const payload = textDecoder.decode(body.subarray(pos));
-      packets.push({ type: 'PUBLISH', topic, payload, retain });
+      if (pos + topicLen <= body.length) {
+        const topic = textDecoder.decode(body.subarray(pos, pos + topicLen));
+        pos += topicLen;
+        if (qos > 0) pos += 2; // skip packet identifier for QoS 1/2
+        if (pos <= body.length) {
+          const payload = textDecoder.decode(body.subarray(pos));
+          packets.push({ type: 'PUBLISH', topic, payload, retain });
+        }
+      }
     }
 
     offset = packetEnd;
@@ -143,41 +166,90 @@ export function parsePackets(buffer) {
   };
 }
 
+const MAX_PENDING_PUBLISHES = 50;
+
 export class MqttSyncClient {
-  constructor({ brokers = DEFAULT_BROKERS, onStatus, onMessage } = {}) {
+  constructor({
+    brokers = DEFAULT_BROKERS,
+    topic = null,
+    topics = null,
+    topicAware = false,
+    onStatus,
+    onMessage,
+    onTopicMessage,
+  } = {}) {
     this.brokers = brokers;
     this.brokerIndex = 0;
     this.onStatus = onStatus || (() => {});
     this.onMessage = onMessage || (() => {});
+    this.onTopicMessage = onTopicMessage || null;
+    this.multiTopicMode = Boolean(topicAware || Array.isArray(topics));
 
     this.ws = null;
-    this.topic = null;
+    this.topics = Array.isArray(topics)
+      ? [...new Set(topics.filter(Boolean))]
+      : (topic ? [topic] : []);
+    this.topic = this.topics[0] || null;
     this.connected = false;
     this.closedManually = false;
     this.pingTimer = null;
     this.reconnectTimer = null;
+    this.connectTimeout = null;
     this.reconnectAttempts = 0;
     this.rxBuffer = new Uint8Array(0);
     this.packetId = 1;
-    this.pendingPublish = null;
+    this.pendingPublishes = new Map();
     this.clientId = `fb_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
   }
 
-  connect(topic) {
-    this.disconnect();
-    this.topic = topic;
+  _nextPacketId() {
+    const pid = this.packetId;
+    this.packetId = (this.packetId % 0xffff) + 1;
+    return pid;
+  }
+
+  _isSocketOpen() {
+    const openState = globalThis.WebSocket?.OPEN ?? 1;
+    return Boolean(this.connected && this.ws && this.ws.readyState === openState);
+  }
+
+  connect(topicOrTopics) {
+    const prevTopics = [...this.topics];
+    let nextTopics = prevTopics;
+    if (Array.isArray(topicOrTopics)) {
+      this.multiTopicMode = true;
+      nextTopics = [...new Set(topicOrTopics.filter(Boolean))];
+    } else if (typeof topicOrTopics === 'string' && topicOrTopics) {
+      nextTopics = [topicOrTopics];
+    }
+
+    const topicsChanged =
+      topicOrTopics !== undefined &&
+      (nextTopics.length !== prevTopics.length ||
+        nextTopics.some((t, i) => t !== prevTopics[i]));
+
+    const preservePending = !topicsChanged && !this.ws && !this.closedManually;
+    this._disconnectInternal({ clearPending: !preservePending });
+
+    this.topics = nextTopics;
+    this.topic = this.topics[0] || null;
     this.closedManually = false;
     this.reconnectAttempts = 0;
     this._openSocket();
   }
 
-  disconnect() {
+  _disconnectInternal({ clearPending = true } = {}) {
     this.closedManually = true;
     this.connected = false;
     clearInterval(this.pingTimer);
     clearTimeout(this.reconnectTimer);
+    clearTimeout(this.connectTimeout);
     this.pingTimer = null;
     this.reconnectTimer = null;
+    this.connectTimeout = null;
+    if (clearPending) {
+      this.pendingPublishes.clear();
+    }
     if (this.ws) {
       try {
         this.ws.onopen = null;
@@ -192,9 +264,13 @@ export class MqttSyncClient {
     }
   }
 
+  disconnect() {
+    this._disconnectInternal({ clearPending: true });
+  }
+
   reconnectNow() {
-    if (this.closedManually || !this.topic) return;
-    if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.closedManually || this.topics.length === 0) return;
+    if (this._isSocketOpen()) {
       try {
         this.ws.send(buildPingReqPacket());
       } catch {
@@ -206,23 +282,58 @@ export class MqttSyncClient {
     this._openSocket();
   }
 
-  publish(payloadStr, { retain = true } = {}) {
-    if (!this.topic) return false;
-    this.pendingPublish = { payloadStr, retain };
-    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+  subscribeTopic(topic) {
+    if (typeof topic !== 'string' || !topic) return false;
+    if (!this.topics.includes(topic)) {
+      this.topics.push(topic);
+      if (!this.topic) this.topic = topic;
+    }
+    if (this._isSocketOpen()) {
+      try {
+        this.ws.send(buildSubscribePacket(this._nextPacketId(), topic));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  _queuePendingPublish(topic, payloadStr, retain) {
+    if (this.pendingPublishes.has(topic)) {
+      this.pendingPublishes.delete(topic);
+    } else if (this.pendingPublishes.size >= MAX_PENDING_PUBLISHES) {
+      const oldestKey = this.pendingPublishes.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.pendingPublishes.delete(oldestKey);
+      }
+    }
+    this.pendingPublishes.set(topic, { topic, payloadStr, retain });
+  }
+
+  publishTopic(topic, payloadStr, { retain = false } = {}) {
+    if (typeof topic !== 'string' || !topic) return false;
+    if (!this._isSocketOpen()) {
+      this._queuePendingPublish(topic, payloadStr, retain);
       return false;
     }
     try {
-      this.ws.send(buildPublishPacket(this.topic, payloadStr, { retain }));
-      this.pendingPublish = null;
+      this.ws.send(buildPublishPacket(topic, payloadStr, { retain }));
+      this.pendingPublishes.delete(topic);
       return true;
     } catch {
+      this._queuePendingPublish(topic, payloadStr, retain);
       return false;
     }
   }
 
+  publish(payloadStr, { retain = true } = {}) {
+    if (!this.topic) return false;
+    return this.publishTopic(this.topic, payloadStr, { retain });
+  }
+
   _openSocket() {
-    if (this.closedManually || !this.topic) return;
+    if (this.closedManually || this.topics.length === 0) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.onStatus('offline');
       return;
@@ -242,11 +353,13 @@ export class MqttSyncClient {
     }
 
     this.ws = ws;
-    let connectTimeout = setTimeout(() => {
+    clearTimeout(this.connectTimeout);
+    const connectTimeout = setTimeout(() => {
       if (!this.connected && this.ws === ws) {
         try { ws.close(); } catch {}
       }
     }, 8000);
+    this.connectTimeout = connectTimeout;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
@@ -257,29 +370,51 @@ export class MqttSyncClient {
       if (this.ws !== ws) return;
       const chunk = new Uint8Array(event.data);
       this.rxBuffer = concatBytes([this.rxBuffer, chunk]);
-      const { packets, remaining } = parsePackets(this.rxBuffer);
+      let packets;
+      let remaining;
+      try {
+        ({ packets, remaining } = parsePackets(this.rxBuffer));
+      } catch {
+        this.rxBuffer = new Uint8Array(0);
+        try { ws.close(); } catch {}
+        return;
+      }
       this.rxBuffer = remaining;
 
       for (const pkt of packets) {
         if (pkt.type === 'CONNACK') {
           clearTimeout(connectTimeout);
+          if (this.connectTimeout === connectTimeout) {
+            this.connectTimeout = null;
+          }
           if (pkt.returnCode === 0) {
             this.connected = true;
             this.reconnectAttempts = 0;
             this.onStatus('live');
-            const pid = this.packetId++ & 0xffff || 1;
-            ws.send(buildSubscribePacket(pid, this.topic));
+            if (this.topics.length > 0) {
+              ws.send(buildSubscribePacket(this._nextPacketId(), this.topics));
+            }
             this._startPing();
-            if (this.pendingPublish) {
-              const { payloadStr, retain } = this.pendingPublish;
-              this.pendingPublish = null;
-              this.publish(payloadStr, { retain });
+            if (this.pendingPublishes.size > 0) {
+              const queued = Array.from(this.pendingPublishes.values());
+              this.pendingPublishes.clear();
+              for (const item of queued) {
+                this.publishTopic(item.topic, item.payloadStr, { retain: item.retain });
+              }
             }
           } else {
             ws.close();
           }
         } else if (pkt.type === 'PUBLISH') {
-          this.onMessage(pkt.payload, { retain: pkt.retain });
+          const meta = { retain: pkt.retain, topic: pkt.topic };
+          if (this.onTopicMessage) {
+            this.onTopicMessage(pkt.topic, pkt.payload, meta);
+          }
+          if (this.multiTopicMode) {
+            this.onMessage(pkt.topic, pkt.payload, { retain: pkt.retain });
+          } else {
+            this.onMessage(pkt.payload, meta);
+          }
         }
       }
     };
@@ -290,6 +425,9 @@ export class MqttSyncClient {
 
     ws.onclose = () => {
       clearTimeout(connectTimeout);
+      if (this.connectTimeout === connectTimeout) {
+        this.connectTimeout = null;
+      }
       if (this.ws !== ws) return;
       this.connected = false;
       clearInterval(this.pingTimer);
@@ -303,7 +441,7 @@ export class MqttSyncClient {
   _startPing() {
     clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
-      if (this.connected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this._isSocketOpen()) {
         try {
           this.ws.send(buildPingReqPacket());
         } catch {

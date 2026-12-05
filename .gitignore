@@ -1,0 +1,25 @@
+# Teamwork & orchestration artifacts (never commit to public repo)
+.agents/
+PROJECT.md
+TEST_INFRA.md
+TEST_READY.md
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+.tmp/
+tmp/
+
+# Dependencies & caches
+node_modules/
+__pycache__/
+.pytest_cache/
+.env
+.env.*

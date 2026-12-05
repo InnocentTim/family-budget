@@ -4,21 +4,38 @@ import {
   deriveTopicHash,
   encryptPayload,
   decryptPayload,
+  encryptBytes,
+  decryptBytes,
 } from './crypto.js';
-import { MqttSyncClient } from './mqtt.js';
+import { MqttSyncClient, buildRoomTopics } from './mqtt.js';
 import { FirebaseRtdbSync } from './firebase-sync.js';
+import { saveReceiptMedia, getReceiptThumb, hasReceiptThumb } from './media-db.js';
 import {
   CATEGORIES,
   getCategoryMeta,
   createEmptyState,
   makeId,
   mergeStates,
+  computeMonthlySummary,
   formatMoney,
   getMonthKey,
   getTodayISO,
 } from './state.js';
+import {
+  initBudgetsUI,
+  renderProgressiveBudgets,
+  renderBillsTab,
+  renderDebtTab,
+} from './ui-budgets.js';
+import {
+  initReceiptsUI,
+  openReceiptScanner,
+  renderReceiptsTab,
+  invalidateThumbCache,
+} from './ui-receipts.js';
 
 const STORAGE_META_KEY = 'fb_meta_v1';
+const STORAGE_BYOK_KEY = 'fb_byok_v1';
 const DEVICE_ID = (() => {
   const existing = localStorage.getItem('fb_device_id');
   if (existing) return existing;
@@ -30,6 +47,7 @@ const DEVICE_ID = (() => {
 // --- App Runtime State ---
 let roomCode = '';
 let topicHash = '';
+let mqttTopics = null;
 let thisPhoneRole = 'partner1'; // 'partner1' | 'partner2'
 let firebaseUrl = '';
 let state = createEmptyState();
@@ -39,29 +57,30 @@ let activeTxType = 'expense';
 let activeTxCategory = 'groceries';
 let receivedRemoteOnce = false;
 let initialPublishTimer = null;
+let publishDebounce = null;
 
 // --- Sync Clients ---
 const mqttClient = new MqttSyncClient({
+  topicAware: true,
   onStatus: (status) => {
     if (!firebaseUrl) updateSyncBadge(status);
     if (status === 'live') {
-      // If no retained state arrives shortly and we have local data, publish it
       clearTimeout(initialPublishTimer);
       initialPublishTimer = setTimeout(() => {
         if (!receivedRemoteOnce && hasAnyData(state)) {
           broadcastState();
         }
-      }, 1500);
+      }, 1200);
     }
   },
-  onMessage: (payload) => handleIncomingEncrypted(payload),
+  onTopicMessage: (topic, payloadStr) => handleIncomingMqttTopic(topic, payloadStr),
 });
 
 const firebaseClient = new FirebaseRtdbSync({
   onStatus: (status) => {
     if (firebaseUrl) updateSyncBadge(status);
   },
-  onMessage: (payload) => handleIncomingEncrypted(payload),
+  onMessage: (payloadStr) => handleIncomingStateEncrypted(payloadStr),
 });
 
 // --- Storage Helpers ---
@@ -84,14 +103,58 @@ function saveMeta() {
   );
 }
 
+function loadByokConfig() {
+  try {
+    const raw = localStorage.getItem(STORAGE_BYOK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+      return {
+        provider: parsed.provider === 'gemini' ? 'gemini' : 'openai',
+        apiKey: parsed.apiKey.trim(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveByokConfig(cfg) {
+  if (!cfg || !cfg.apiKey) {
+    localStorage.removeItem(STORAGE_BYOK_KEY);
+  } else {
+    localStorage.setItem(STORAGE_BYOK_KEY, JSON.stringify(cfg));
+  }
+}
+
+function ensureDefaultFoodBudget(s) {
+  if (!s.budgets || Object.keys(s.budgets).length === 0) {
+    s.budgets = {
+      budget_food_default: {
+        id: 'budget_food_default',
+        name: 'Food & Groceries',
+        category: 'groceries',
+        monthlyLimit: 700,
+        icon: '🛒',
+        createdAt: 1,
+        updatedAt: 1,
+        deleted: false,
+      },
+    };
+  }
+  return s;
+}
+
 function loadRoomState(code) {
   try {
     const raw = localStorage.getItem(stateStorageKey(code));
-    if (!raw) return createEmptyState();
+    if (!raw) return ensureDefaultFoodBudget(createEmptyState());
     const parsed = JSON.parse(raw);
-    return mergeStates(createEmptyState(), parsed).state;
+    const merged = mergeStates(createEmptyState(), parsed).state;
+    return ensureDefaultFoodBudget(merged);
   } catch {
-    return createEmptyState();
+    return ensureDefaultFoodBudget(createEmptyState());
   }
 }
 
@@ -105,6 +168,9 @@ function hasAnyData(s) {
     Object.keys(s.transactions || {}).length > 0 ||
     Object.keys(s.bills || {}).length > 0 ||
     Object.keys(s.debts || {}).length > 0 ||
+    Object.keys(s.budgets || {}).length > 0 ||
+    Object.keys(s.receipts || {}).length > 0 ||
+    Object.keys(s.income || {}).length > 0 ||
     Number(s.settings?.updatedAt || 0) > 0
   );
 }
@@ -148,17 +214,18 @@ async function connectRoom(newRoomCode, { announce = false } = {}) {
   receivedRemoteOnce = false;
   saveMeta();
 
-  // Keep #room= in URL so bookmarking / Add to Home Screen preserves the shared room
   try {
     const targetHash = `#room=${encodeURIComponent(roomCode)}`;
+    const nextUrl = `${window.location.pathname}${window.location.search}${targetHash}`;
     if (window.location.hash !== targetHash) {
-      history.replaceState(null, '', targetHash);
+      history.replaceState(null, '', nextUrl);
     }
   } catch {
     // ignore history errors in sandboxed contexts
   }
 
   state = loadRoomState(roomCode);
+  saveLocalState();
   renderAll();
 
   try {
@@ -170,14 +237,14 @@ async function connectRoom(newRoomCode, { announce = false } = {}) {
     return;
   }
 
-  const mqttTopic = `familybudget/v1/${topicHash}/state`;
+  mqttTopics = buildRoomTopics(topicHash);
   mqttClient.disconnect();
   firebaseClient.disconnect();
 
   if (firebaseUrl) {
     firebaseClient.connect(firebaseUrl, topicHash);
   } else {
-    mqttClient.connect(mqttTopic);
+    mqttClient.connect(mqttTopics.all);
   }
 
   if (announce) {
@@ -185,9 +252,7 @@ async function connectRoom(newRoomCode, { announce = false } = {}) {
   }
 }
 
-// --- Live Sync Broadcast & Receive ---
-let publishDebounce = null;
-
+// --- Split-Channel Live Sync Broadcast & Receive ---
 function scheduleBroadcast() {
   saveLocalState();
   clearTimeout(publishDebounce);
@@ -207,28 +272,109 @@ async function broadcastState() {
     const encrypted = await encryptPayload(roomCode, envelope);
     if (firebaseUrl) {
       await firebaseClient.publish(encrypted);
-    } else {
-      mqttClient.publish(encrypted, { retain: true });
+    } else if (mqttTopics) {
+      mqttClient.publishTopic(mqttTopics.state, encrypted, { retain: true });
     }
   } catch (err) {
     console.error('Broadcast failed:', err);
   }
 }
 
-async function handleIncomingEncrypted(encryptedStr) {
+async function syncReceiptThumb(receiptId, thumbBlob) {
+  if (!roomCode || !receiptId || !thumbBlob) return;
+  try {
+    const bytes = new Uint8Array(await thumbBlob.arrayBuffer());
+    const encrypted = await encryptBytes(roomCode, bytes);
+    if (firebaseUrl) {
+      await firebaseClient.putThumb(receiptId, encrypted);
+    } else if (mqttTopics) {
+      mqttClient.publishTopic(mqttTopics.imgPrefix + receiptId, encrypted, { retain: true });
+    }
+  } catch (err) {
+    console.error('Thumbnail sync failed:', err);
+  }
+}
+
+async function fetchRemoteThumb(receiptId) {
+  if (!roomCode || !receiptId) return null;
+  try {
+    if (firebaseUrl) {
+      const encrypted = await firebaseClient.getThumb(receiptId);
+      if (encrypted && typeof encrypted === 'string') {
+        const bytes = await decryptBytes(roomCode, encrypted);
+        const thumbBlob = new Blob([bytes], { type: 'image/jpeg' });
+        await saveReceiptMedia(receiptId, { thumbBlob });
+        return thumbBlob;
+      }
+    } else if (mqttTopics) {
+      const reqPayload = await encryptPayload(roomCode, {
+        senderId: DEVICE_ID,
+        type: 'need_thumb',
+        receiptId,
+      });
+      mqttClient.publishTopic(mqttTopics.req, reqPayload, { retain: false });
+    }
+  } catch {
+    // ignore remote thumb fetch errors when offline
+  }
+  return null;
+}
+
+async function handleIncomingMqttTopic(topic, payloadStr) {
+  if (!mqttTopics || !payloadStr) return;
+  if (topic === mqttTopics.state) {
+    await handleIncomingStateEncrypted(payloadStr);
+    return;
+  }
+  if (topic.startsWith(mqttTopics.imgPrefix)) {
+    const receiptId = topic.slice(mqttTopics.imgPrefix.length);
+    await handleIncomingThumbEncrypted(receiptId, payloadStr);
+    return;
+  }
+  if (topic === mqttTopics.req) {
+    await handleIncomingReqEncrypted(payloadStr);
+  }
+}
+
+async function handleIncomingThumbEncrypted(receiptId, encryptedStr) {
+  if (!receiptId || !encryptedStr) return;
+  try {
+    const bytes = await decryptBytes(roomCode, encryptedStr);
+    const thumbBlob = new Blob([bytes], { type: 'image/jpeg' });
+    await saveReceiptMedia(receiptId, { thumbBlob });
+    invalidateThumbCache(receiptId);
+    renderReceiptsTab(uiCtx);
+  } catch {
+    // ignore undecryptable thumbnails
+  }
+}
+
+async function handleIncomingReqEncrypted(encryptedStr) {
+  try {
+    const req = await decryptPayload(roomCode, encryptedStr);
+    if (!req || req.senderId === DEVICE_ID) return;
+    if (req.type === 'need_thumb' && req.receiptId) {
+      const localThumb = await getReceiptThumb(req.receiptId);
+      if (localThumb) {
+        await syncReceiptThumb(req.receiptId, localThumb);
+      }
+    }
+  } catch {
+    // ignore invalid requests
+  }
+}
+
+async function handleIncomingStateEncrypted(encryptedStr) {
   if (!encryptedStr || typeof encryptedStr !== 'string') return;
   try {
     const envelope = await decryptPayload(roomCode, encryptedStr);
     if (!envelope || !envelope.state) return;
     receivedRemoteOnce = true;
 
-    // Ignore our own echoed messages
     if (envelope.senderId === DEVICE_ID) return;
 
     const prevState = state;
     const { state: merged, changed, remoteDiff } = mergeStates(state, envelope.state);
-
-    // Check if our local state had newer items that the remote didn't know about
     const reverseCheck = mergeStates(envelope.state, state);
 
     if (changed) {
@@ -236,10 +382,10 @@ async function handleIncomingEncrypted(encryptedStr) {
       saveLocalState();
       renderAll();
       announceRemoteChanges(prevState, state, remoteDiff);
+      prefetchMissingThumbs(remoteDiff.receipts || []);
     }
 
     if (reverseCheck.changed) {
-      // Heal the remote with our merged state so both phones converge 100%
       setTimeout(() => broadcastState(), 250);
     }
   } catch {
@@ -247,12 +393,37 @@ async function handleIncomingEncrypted(encryptedStr) {
   }
 }
 
+async function prefetchMissingThumbs(receiptIds) {
+  for (const rid of receiptIds) {
+    const r = state.receipts?.[rid];
+    if (!r || r.deleted || !r.hasThumb) continue;
+    const hasLocal = await hasReceiptThumb(rid);
+    if (!hasLocal) {
+      const blob = await fetchRemoteThumb(rid);
+      if (blob) {
+        invalidateThumbCache(rid);
+        renderReceiptsTab(uiCtx);
+      }
+    }
+  }
+}
+
 function announceRemoteChanges(prevState, nextState, diff) {
-  const cur = nextState.settings.currency;
-  if (diff.transactions.length === 1) {
+  const cur = nextState.settings?.currency || 'XCG';
+  if ((diff.receipts || []).length === 1) {
+    const rid = diff.receipts[0];
+    const rcpt = nextState.receipts?.[rid];
+    const existed = prevState.receipts?.[rid];
+    if (rcpt && !rcpt.deleted && !existed) {
+      const who = getWhoLabel(rcpt.who);
+      showToast(`${who} scanned ${rcpt.merchant} (${formatMoney(rcpt.amount, cur)})`, true);
+      return;
+    }
+  }
+  if ((diff.transactions || []).length === 1) {
     const id = diff.transactions[0];
-    const tx = nextState.transactions[id];
-    const existed = prevState.transactions[id];
+    const tx = nextState.transactions?.[id];
+    const existed = prevState.transactions?.[id];
     if (tx && !tx.deleted && !existed) {
       const who = getWhoLabel(tx.who);
       const verb = tx.type === 'income' ? 'added' : 'subtracted';
@@ -265,7 +436,13 @@ function announceRemoteChanges(prevState, nextState, diff) {
       return;
     }
   }
-  if (diff.transactions.length > 0 || diff.bills.length > 0 || diff.debts.length > 0) {
+  const totalChanges =
+    (diff.transactions || []).length +
+    (diff.bills || []).length +
+    (diff.debts || []).length +
+    (diff.budgets || []).length +
+    (diff.receipts || []).length;
+  if (totalChanges > 0) {
     showToast('Synced live update from partner', true);
   }
 }
@@ -281,8 +458,8 @@ function escapeHtml(str) {
 }
 
 function getWhoLabel(whoKey) {
-  if (whoKey === 'partner1') return state.settings.partner1 || 'Husband';
-  if (whoKey === 'partner2') return state.settings.partner2 || 'Wife';
+  if (whoKey === 'partner1') return state.settings?.partner1 || 'Husband';
+  if (whoKey === 'partner2') return state.settings?.partner2 || 'Wife';
   return 'Joint';
 }
 
@@ -298,6 +475,10 @@ function shiftMonth(monthKey, delta) {
   return getMonthKey(d);
 }
 
+function getTodayISOFromDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 function formatDateGroup(isoDate) {
   const today = getTodayISO();
   if (isoDate === today) return 'Today';
@@ -308,12 +489,9 @@ function formatDateGroup(isoDate) {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
-function getTodayISOFromDate(d) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
 function showToast(message, isLive = false) {
   const container = document.getElementById('toast-container');
+  if (!container) return;
   const el = document.createElement('div');
   el.className = `toast${isLive ? ' live-update' : ''}`;
   el.textContent = message;
@@ -329,37 +507,72 @@ function showToast(message, isLive = false) {
 function updateSyncBadge(status) {
   const dot = document.getElementById('sync-dot');
   const label = document.getElementById('sync-label');
-  dot.className = `sync-dot ${status}`;
-  if (status === 'live') {
-    label.textContent = 'Live';
-  } else if (status === 'offline') {
-    label.textContent = 'Offline';
-  } else {
-    label.textContent = 'Syncing';
+  if (dot) dot.className = `sync-dot ${status}`;
+  if (label) {
+    if (status === 'live') label.textContent = 'Live';
+    else if (status === 'offline') label.textContent = 'Offline';
+    else label.textContent = 'Syncing';
   }
 }
+
+function openSheet(backdropId) {
+  const el = document.getElementById(backdropId);
+  if (!el) return;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+}
+
+function closeSheet(backdropId) {
+  const el = document.getElementById(backdropId);
+  if (!el) return;
+  el.classList.remove('open');
+  el.setAttribute('aria-hidden', 'true');
+}
+
+function mutateState(mutatorFn, toastMsg = '') {
+  mutatorFn(state);
+  scheduleBroadcast();
+  renderAll();
+  if (toastMsg) showToast(toastMsg);
+}
+
+// --- Shared UI Context (Zero Circular Imports) ---
+const uiCtx = {
+  getState: () => state,
+  getCurrentMonth: () => currentMonth,
+  getActiveRole: () => thisPhoneRole,
+  getByokConfig: () => loadByokConfig(),
+  mutateState,
+  syncReceiptThumb,
+  fetchRemoteThumb,
+  showToast,
+  openSheet,
+  closeSheet,
+  renderAll: () => renderAll(),
+};
 
 // --- Rendering ---
 function renderAll() {
   renderHeaderAndLabels();
   renderHome();
-  renderBills();
-  renderDebts();
+  renderProgressiveBudgets(uiCtx);
+  renderReceiptsTab(uiCtx);
+  renderBillsTab(uiCtx);
+  renderDebtTab(uiCtx);
   renderSettings();
 }
 
 function renderHeaderAndLabels() {
-  const p1 = state.settings.partner1 || 'Husband';
-  const p2 = state.settings.partner2 || 'Wife';
+  const p1 = state.settings?.partner1 || 'Husband';
+  const p2 = state.settings?.partner2 || 'Wife';
   document.getElementById('active-user-label').textContent = getWhoLabel(thisPhoneRole);
   document.getElementById('room-subtitle').textContent = `Room ${roomCode}`;
   document.getElementById('month-label').textContent = formatMonthLabel(currentMonth);
   document.getElementById('bills-month-name').textContent = formatMonthLabel(currentMonth);
   document.getElementById('filter-p1').textContent = p1;
   document.getElementById('filter-p2').textContent = p2;
-  document.getElementById('tx-currency-prefix').textContent = state.settings.currency || 'XCG';
+  document.getElementById('tx-currency-prefix').textContent = state.settings?.currency || 'XCG';
 
-  // Populate Who selects
   const whoOptions = `
     <option value="partner1">${escapeHtml(p1)}</option>
     <option value="partner2">${escapeHtml(p2)}</option>
@@ -367,65 +580,79 @@ function renderHeaderAndLabels() {
   `;
   const txWho = document.getElementById('tx-who');
   const billWho = document.getElementById('bill-who');
-  const prevTxWho = txWho.value || thisPhoneRole;
-  const prevBillWho = billWho.value || 'joint';
-  txWho.innerHTML = whoOptions;
-  billWho.innerHTML = whoOptions;
-  txWho.value = prevTxWho;
-  billWho.value = prevBillWho;
+  if (txWho) {
+    const prev = txWho.value || thisPhoneRole;
+    txWho.innerHTML = whoOptions;
+    txWho.value = prev;
+  }
+  if (billWho) {
+    const prev = billWho.value || 'joint';
+    billWho.innerHTML = whoOptions;
+    billWho.value = prev;
+  }
 }
 
 function getMonthTransactions() {
-  return Object.values(state.transactions)
+  return Object.values(state.transactions || {})
     .filter((tx) => tx && !tx.deleted && getMonthKey(tx.date) === currentMonth)
     .sort((a, b) => {
-      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if (a.date !== b.date) return String(b.date).localeCompare(String(a.date));
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
 }
 
 function renderHome() {
-  const cur = state.settings.currency || 'XCG';
-  const allMonthTx = getMonthTransactions();
+  const cur = state.settings?.currency || 'XCG';
+  const summary = computeMonthlySummary(state, currentMonth);
 
-  let totalIn = 0;
-  let totalOut = 0;
-  for (const tx of allMonthTx) {
-    const amt = Number(tx.amount || 0);
-    if (tx.type === 'income') totalIn += amt;
-    else totalOut += amt;
+  const surplusEl = document.getElementById('kpi-surplus');
+  if (surplusEl) {
+    surplusEl.textContent = formatMoney(summary.netSurplus, cur);
+    surplusEl.classList.toggle('negative', summary.netSurplus < 0);
   }
-  const balance = totalIn - totalOut;
+  const incEl = document.getElementById('kpi-income');
+  if (incEl) incEl.textContent = formatMoney(summary.totalIncome, cur);
+  const planEl = document.getElementById('kpi-planned');
+  if (planEl) planEl.textContent = formatMoney(summary.plannedBills, cur);
+  const paidEl = document.getElementById('kpi-paid');
+  if (paidEl) paidEl.textContent = formatMoney(summary.paidBillsSoFar, cur);
+  const leftEl = document.getElementById('kpi-left');
+  if (leftEl) leftEl.textContent = formatMoney(summary.leftToPay, cur);
 
-  const balEl = document.getElementById('hero-balance');
-  balEl.textContent = formatMoney(balance, cur);
-  balEl.classList.toggle('negative', balance < 0);
-  document.getElementById('stat-income').textContent = `+${formatMoney(totalIn, cur)}`;
-  document.getElementById('stat-expense').textContent = `-${formatMoney(totalOut, cur)}`;
+  const splitEl = document.getElementById('hero-partner-split');
+  if (splitEl) {
+    const p1 = state.settings?.partner1 || 'Husband';
+    const p2 = state.settings?.partner2 || 'Wife';
+    splitEl.innerHTML = `
+      <span class="tabular">${escapeHtml(p1)}: ${escapeHtml(formatMoney(summary.partnerTotals.partner1, cur))}</span>
+      <span class="tabular">${escapeHtml(p2)}: ${escapeHtml(formatMoney(summary.partnerTotals.partner2, cur))}</span>
+    `;
+  }
 
-  // Filter activity list
+  const allMonthTx = getMonthTransactions();
   const filtered = allMonthTx.filter((tx) => {
     if (activeFilter === 'all') return true;
     if (activeFilter === 'income' || activeFilter === 'expense') return tx.type === activeFilter;
     return tx.who === activeFilter;
   });
 
-  document.getElementById('tx-count-label').textContent =
-    `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'}`;
+  const countEl = document.getElementById('tx-count-label');
+  if (countEl) countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'}`;
 
   const container = document.getElementById('tx-list-container');
+  if (!container) return;
+
   if (filtered.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
-        <div class="empty-state-icon">💸</div>
-        <h3>No activity for ${escapeHtml(formatMonthLabel(currentMonth))}</h3>
-        <p>Tap <strong>+ Add</strong> or <strong>− Subtract</strong> above — it updates live on both phones.</p>
+        <div class="empty-icon">💸</div>
+        <strong>No entries for ${escapeHtml(formatMonthLabel(currentMonth))}</strong>
+        <span>Tap Scan Receipt, Add Income, or Subtract to log live.</span>
       </div>
     `;
     return;
   }
 
-  // Group by date
   const groups = new Map();
   for (const tx of filtered) {
     const key = tx.date || getTodayISO();
@@ -433,651 +660,411 @@ function renderHome() {
     groups.get(key).push(tx);
   }
 
-  let html = '<div class="card-list">';
-  for (const [dateStr, items] of groups.entries()) {
-    html += `<div class="date-divider">${escapeHtml(formatDateGroup(dateStr))}</div>`;
+  let html = '';
+  for (const [isoDate, items] of groups.entries()) {
+    html += `<div class="date-group-label">${escapeHtml(formatDateGroup(isoDate))}</div>`;
+    html += '<div class="card-list">';
     for (const tx of items) {
       const cat = getCategoryMeta(tx.type, tx.category);
       const sign = tx.type === 'income' ? '+' : '−';
-      const title = tx.note ? tx.note : cat.label;
+      const title = tx.note || cat.label;
+      const meta = `${cat.label} • ${getWhoLabel(tx.who)}${tx.receiptId ? ' • 🧾' : ''}`;
       html += `
         <div class="tx-item" data-tx-id="${escapeHtml(tx.id)}">
-          <div class="tx-icon ${tx.type}">${cat.icon}</div>
-          <div class="tx-info">
+          <div class="tx-icon">${escapeHtml(cat.icon)}</div>
+          <div class="tx-body">
             <div class="tx-title">${escapeHtml(title)}</div>
-            <div class="tx-meta">
-              <span class="who-tag">${escapeHtml(getWhoLabel(tx.who))}</span>
-              <span>${escapeHtml(cat.label)}</span>
-            </div>
+            <div class="tx-meta">${escapeHtml(meta)}</div>
           </div>
           <div class="tx-amount ${tx.type} tabular">${sign}${escapeHtml(formatMoney(tx.amount, cur))}</div>
         </div>
       `;
     }
+    html += '</div>';
   }
-  html += '</div>';
-  container.innerHTML = html;
 
+  container.innerHTML = html;
   container.querySelectorAll('.tx-item').forEach((row) => {
-    row.addEventListener('click', () => {
-      const tx = state.transactions[row.dataset.txId];
-      if (tx) openTxSheet(tx.type, tx);
-    });
+    row.addEventListener('click', () => openTxSheet(null, row.dataset.txId));
   });
-}
-
-function renderBills() {
-  const cur = state.settings.currency || 'XCG';
-  const bills = Object.values(state.bills)
-    .filter((b) => b && !b.deleted)
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-
-  let planned = 0;
-  let paidTotal = 0;
-  for (const b of bills) {
-    const amt = Number(b.amount || 0);
-    planned += amt;
-    if (b.paidMonths && b.paidMonths[currentMonth]) {
-      paidTotal += amt;
-    }
-  }
-  const left = Math.max(0, planned - paidTotal);
-
-  document.getElementById('bills-planned').textContent = formatMoney(planned, cur);
-  document.getElementById('bills-paid').textContent = formatMoney(paidTotal, cur);
-  document.getElementById('bills-left').textContent = formatMoney(left, cur);
-
-  const container = document.getElementById('bills-list-container');
-  if (bills.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-state-icon">🧾</div>
-        <h3>No recurring bills yet</h3>
-        <p>Add Rent, Electricity, Water, or Daycare so you can check them off together each month.</p>
-      </div>
-    `;
-    return;
-  }
-
-  let html = '<div class="card-list">';
-  for (const bill of bills) {
-    const isPaid = Boolean(bill.paidMonths && bill.paidMonths[currentMonth]);
-    html += `
-      <div class="bill-row${isPaid ? ' paid' : ''}">
-        <button class="bill-check${isPaid ? ' paid' : ''}" data-toggle-bill="${escapeHtml(bill.id)}" type="button" aria-label="Toggle paid">
-          ✓
-        </button>
-        <div class="tx-info" data-edit-bill="${escapeHtml(bill.id)}" style="cursor: pointer;">
-          <div class="tx-title">${escapeHtml(bill.name)}</div>
-          <div class="tx-meta">
-            <span class="who-tag">${escapeHtml(getWhoLabel(bill.who))}</span>
-            ${bill.dueDay ? `<span>Due ${escapeHtml(bill.dueDay)}</span>` : ''}
-          </div>
-        </div>
-        <div class="tx-amount expense tabular">${escapeHtml(formatMoney(bill.amount, cur))}</div>
-      </div>
-    `;
-  }
-  html += '</div>';
-  container.innerHTML = html;
-
-  container.querySelectorAll('[data-toggle-bill]').forEach((btn) => {
-    btn.addEventListener('click', () => toggleBillPaid(btn.dataset.toggleBill));
-  });
-  container.querySelectorAll('[data-edit-bill]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const bill = state.bills[el.dataset.editBill];
-      if (bill) openBillSheet(bill);
-    });
-  });
-}
-
-function toggleBillPaid(billId) {
-  const bill = state.bills[billId];
-  if (!bill) return;
-  const now = Date.now();
-  const paidMonths = { ...(bill.paidMonths || {}) };
-  const wasPaid = Boolean(paidMonths[currentMonth]);
-  const linkedTxId = `billtx_${bill.id}_${currentMonth}`;
-
-  if (wasPaid) {
-    delete paidMonths[currentMonth];
-    if (state.transactions[linkedTxId]) {
-      state.transactions[linkedTxId] = {
-        ...state.transactions[linkedTxId],
-        deleted: true,
-        updatedAt: now,
-      };
-    }
-  } else {
-    paidMonths[currentMonth] = true;
-    const today = getTodayISO();
-    const txDate = getMonthKey(today) === currentMonth ? today : `${currentMonth}-01`;
-    state.transactions[linkedTxId] = {
-      id: linkedTxId,
-      type: 'expense',
-      amount: Number(bill.amount),
-      category: 'bills',
-      note: `${bill.name} (Bill)`,
-      who: bill.who || thisPhoneRole,
-      date: txDate,
-      createdAt: now,
-      updatedAt: now,
-      deleted: false,
-    };
-  }
-
-  state.bills[billId] = {
-    ...bill,
-    paidMonths,
-    updatedAt: now,
-  };
-
-  renderAll();
-  scheduleBroadcast();
-  showToast(wasPaid ? `Marked "${bill.name}" unpaid` : `Paid "${bill.name}" & subtracted from balance`);
-}
-
-function renderDebts() {
-  const cur = state.settings.currency || 'XCG';
-  const debts = Object.values(state.debts)
-    .filter((d) => d && !d.deleted)
-    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-
-  const container = document.getElementById('debt-list-container');
-  if (debts.length === 0) {
-    container.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-state-icon">📉</div>
-        <h3>No debt goals tracked</h3>
-        <p>Add a loan or credit card balance to track every payment together until it hits zero.</p>
-      </div>
-    `;
-    return;
-  }
-
-  container.innerHTML = debts
-    .map((debt) => {
-      const start = Number(debt.startingBalance || 0);
-      const paid = Number(debt.paidAmount || 0);
-      const remaining = Math.max(0, start - paid);
-      const pct = start > 0 ? Math.min(100, Math.round((paid / start) * 100)) : 0;
-      const monthly = Number(debt.monthlyPlan || 0);
-      const estMonths = monthly > 0 && remaining > 0 ? Math.ceil(remaining / monthly) : null;
-
-      return `
-        <div class="debt-card">
-          <div class="debt-head">
-            <div>
-              <h3 class="debt-name">${escapeHtml(debt.name)}</h3>
-              <div class="debt-sub">
-                Paid ${escapeHtml(formatMoney(paid, cur))} of ${escapeHtml(formatMoney(start, cur))}
-                ${estMonths ? ` • ~${estMonths} mos left` : ''}
-              </div>
-            </div>
-            <div class="tx-amount expense tabular">${escapeHtml(formatMoney(remaining, cur))}</div>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill" style="width: ${pct}%;"></div>
-          </div>
-          <div class="debt-sub" style="display:flex; justify-content:space-between;">
-            <span>${pct}% paid off</span>
-            ${monthly > 0 ? `<span>Plan: ${escapeHtml(formatMoney(monthly, cur))}/mo</span>` : ''}
-          </div>
-          <div class="debt-actions">
-            <button class="btn btn-primary btn-sm" style="flex:1;" data-pay-debt="${escapeHtml(debt.id)}" type="button">
-              + Log Payment
-            </button>
-            <button class="btn btn-sm" data-edit-debt="${escapeHtml(debt.id)}" type="button">Edit</button>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  container.querySelectorAll('[data-pay-debt]').forEach((btn) => {
-    btn.addEventListener('click', () => logDebtPayment(btn.dataset.payDebt));
-  });
-  container.querySelectorAll('[data-edit-debt]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const d = state.debts[btn.dataset.editDebt];
-      if (d) openDebtSheet(d);
-    });
-  });
-}
-
-function logDebtPayment(debtId) {
-  const debt = state.debts[debtId];
-  if (!debt) return;
-  const suggested = debt.monthlyPlan > 0 ? String(debt.monthlyPlan) : '';
-  const raw = window.prompt(
-    `Enter payment amount (${state.settings.currency}) for ${debt.name}:`,
-    suggested
-  );
-  if (raw === null) return;
-  const amount = parseFloat(raw);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    showToast('Please enter a valid payment amount.');
-    return;
-  }
-  const now = Date.now();
-  state.debts[debtId] = {
-    ...debt,
-    paidAmount: Number(debt.paidAmount || 0) + amount,
-    updatedAt: now,
-  };
-
-  // Also record as a budget expense so balance reflects the payment
-  const txId = makeId('tx');
-  state.transactions[txId] = {
-    id: txId,
-    type: 'expense',
-    amount,
-    category: 'debt',
-    note: `${debt.name} payment`,
-    who: thisPhoneRole,
-    date: getTodayISO(),
-    createdAt: now,
-    updatedAt: now,
-    deleted: false,
-  };
-
-  renderAll();
-  scheduleBroadcast();
-  showToast(`Logged ${formatMoney(amount, state.settings.currency)} toward ${debt.name}`, true);
 }
 
 function renderSettings() {
-  document.getElementById('settings-room-code').textContent = roomCode;
-  document.getElementById('input-partner1').value = state.settings.partner1 || 'Husband';
-  document.getElementById('input-partner2').value = state.settings.partner2 || 'Wife';
+  const codeEl = document.getElementById('settings-room-code');
+  if (codeEl) codeEl.textContent = roomCode;
 
-  const phoneSelect = document.getElementById('select-this-phone');
-  phoneSelect.options[0].textContent = state.settings.partner1 || 'Husband';
-  phoneSelect.options[1].textContent = state.settings.partner2 || 'Wife';
-  phoneSelect.value = thisPhoneRole;
+  const p1 = state.settings?.partner1 || 'Husband';
+  const p2 = state.settings?.partner2 || 'Wife';
+  const inP1 = document.getElementById('input-partner1');
+  const inP2 = document.getElementById('input-partner2');
+  const selPhone = document.getElementById('select-this-phone');
+  const selCur = document.getElementById('select-currency');
+  const inFb = document.getElementById('input-firebase-url');
 
-  document.getElementById('select-currency').value = state.settings.currency || 'XCG';
-  document.getElementById('input-firebase-url').value = firebaseUrl || '';
+  if (inP1 && document.activeElement !== inP1) inP1.value = p1;
+  if (inP2 && document.activeElement !== inP2) inP2.value = p2;
+  if (selPhone) {
+    selPhone.options[0].text = `${p1} (Partner 1)`;
+    selPhone.options[1].text = `${p2} (Partner 2)`;
+    selPhone.value = thisPhoneRole;
+  }
+  if (selCur) selCur.value = state.settings?.currency || 'XCG';
+  if (inFb && document.activeElement !== inFb) inFb.value = firebaseUrl;
+
+  const byok = loadByokConfig();
+  const selByok = document.getElementById('select-byok-provider');
+  const inByok = document.getElementById('input-byok-key');
+  if (byok && selByok && document.activeElement !== selByok) selByok.value = byok.provider;
+  if (byok && inByok && document.activeElement !== inByok) inByok.value = byok.apiKey;
 }
 
-// --- Sheets ---
-function openSheet(backdropId) {
-  const el = document.getElementById(backdropId);
-  el.classList.add('open');
-  el.setAttribute('aria-hidden', 'false');
-}
-
-function closeSheet(backdropId) {
-  const el = document.getElementById(backdropId);
-  el.classList.remove('open');
-  el.setAttribute('aria-hidden', 'true');
-}
-
-function renderCategoryChips() {
+// --- Transaction Bottom Sheet ---
+function renderTxCategoryControls() {
   const list = CATEGORIES[activeTxType] || CATEGORIES.expense;
   if (!list.some((c) => c.id === activeTxCategory)) {
     activeTxCategory = list[0].id;
   }
-  const wrap = document.getElementById('tx-category-chips');
-  wrap.innerHTML = list
-    .map(
-      (c) => `
-      <button type="button" class="cat-chip${c.id === activeTxCategory ? ' active' : ''}" data-cat="${c.id}">
-        ${c.icon} ${escapeHtml(c.label)}
-      </button>
-    `
-    )
-    .join('');
 
-  wrap.querySelectorAll('.cat-chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeTxCategory = btn.dataset.cat;
-      renderCategoryChips();
-    });
-  });
-}
-
-function setTxSheetType(type) {
-  activeTxType = type;
-  const titleEl = document.getElementById('tx-sheet-title');
-  const editing = Boolean(document.getElementById('tx-id').value);
-  titleEl.textContent = editing
-    ? 'Edit Entry'
-    : type === 'income'
-      ? 'Add Money (+)'
-      : 'Subtract Expense (−)';
-
-  document.querySelectorAll('#tx-type-toggle .seg-btn').forEach((btn) => {
-    const isTarget = btn.dataset.type === type;
-    btn.className = `seg-btn${isTarget ? ` active ${type === 'income' ? 'in' : 'out'}` : ''}`;
-  });
-  renderCategoryChips();
-}
-
-function openTxSheet(defaultType = 'expense', existingTx = null) {
-  document.getElementById('tx-id').value = existingTx ? existingTx.id : '';
-  document.getElementById('tx-amount').value = existingTx ? existingTx.amount : '';
-  document.getElementById('tx-note').value = existingTx ? existingTx.note || '' : '';
-  document.getElementById('tx-who').value = existingTx ? existingTx.who || thisPhoneRole : thisPhoneRole;
-  document.getElementById('tx-date').value = existingTx ? existingTx.date || getTodayISO() : getTodayISO();
-  document.getElementById('tx-delete-btn').style.display = existingTx ? 'inline-flex' : 'none';
-
-  activeTxCategory = existingTx
-    ? existingTx.category
-    : defaultType === 'income'
-      ? 'salary'
-      : 'groceries';
-  setTxSheetType(existingTx ? existingTx.type : defaultType);
-  openSheet('tx-sheet-backdrop');
-
-  if (!existingTx) {
-    setTimeout(() => document.getElementById('tx-amount').focus(), 200);
+  const sel = document.getElementById('tx-category');
+  if (sel) {
+    sel.innerHTML = list
+      .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.icon)} ${escapeHtml(c.label)}</option>`)
+      .join('');
+    sel.value = activeTxCategory;
   }
+
+  const chips = document.getElementById('tx-category-chips');
+  if (chips) {
+    chips.innerHTML = list
+      .map(
+        (c) => `
+          <button type="button" class="cat-chip${c.id === activeTxCategory ? ' active' : ''}" data-cat="${escapeHtml(c.id)}">
+            ${escapeHtml(c.icon)} ${escapeHtml(c.label)}
+          </button>
+        `
+      )
+      .join('');
+    chips.querySelectorAll('.cat-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeTxCategory = btn.dataset.cat;
+        if (sel) sel.value = activeTxCategory;
+        chips.querySelectorAll('.cat-chip').forEach((b) => b.classList.toggle('active', b.dataset.cat === activeTxCategory));
+      });
+    });
+  }
+
+  const budgetField = document.getElementById('tx-budget-field');
+  if (budgetField) budgetField.style.display = activeTxType === 'expense' ? 'block' : 'none';
 }
 
-function openBillSheet(existingBill = null) {
-  document.getElementById('bill-sheet-title').textContent = existingBill ? 'Edit Bill' : 'Add Monthly Bill';
-  document.getElementById('bill-id').value = existingBill ? existingBill.id : '';
-  document.getElementById('bill-name').value = existingBill ? existingBill.name : '';
-  document.getElementById('bill-amount').value = existingBill ? existingBill.amount : '';
-  document.getElementById('bill-due').value = existingBill ? existingBill.dueDay || '' : '';
-  document.getElementById('bill-who').value = existingBill ? existingBill.who || 'joint' : 'joint';
-  document.getElementById('bill-delete-btn').style.display = existingBill ? 'inline-flex' : 'none';
-  openSheet('bill-sheet-backdrop');
+function setTxType(type) {
+  activeTxType = type === 'income' ? 'income' : 'expense';
+  document.querySelectorAll('#tx-type-toggle .seg-btn').forEach((btn) => {
+    const isMatch = btn.dataset.type === activeTxType;
+    btn.classList.toggle('active', isMatch);
+    btn.classList.toggle('out', isMatch && activeTxType === 'expense');
+  });
+  const titleEl = document.getElementById('tx-sheet-title');
+  const idVal = document.getElementById('tx-id')?.value;
+  if (titleEl && !idVal) {
+    titleEl.textContent = activeTxType === 'income' ? 'Add Income' : 'Subtract Expense';
+  }
+  renderTxCategoryControls();
 }
 
-function openDebtSheet(existingDebt = null) {
-  document.getElementById('debt-sheet-title').textContent = existingDebt ? 'Edit Debt' : 'Add Debt Goal';
-  document.getElementById('debt-id').value = existingDebt ? existingDebt.id : '';
-  document.getElementById('debt-name').value = existingDebt ? existingDebt.name : '';
-  document.getElementById('debt-total').value = existingDebt ? existingDebt.startingBalance : '';
-  document.getElementById('debt-monthly').value = existingDebt ? existingDebt.monthlyPlan || '' : '';
-  document.getElementById('debt-delete-btn').style.display = existingDebt ? 'inline-flex' : 'none';
-  openSheet('debt-sheet-backdrop');
+function openTxSheet(type = 'expense', txId = null) {
+  const existing = txId ? state.transactions?.[txId] : null;
+  document.getElementById('tx-id').value = existing ? existing.id : '';
+
+  setTxType(existing ? existing.type : type || 'expense');
+  activeTxCategory = existing ? existing.category : (activeTxType === 'income' ? 'salary' : 'groceries');
+  renderTxCategoryControls();
+
+  const budgetSel = document.getElementById('tx-budget-select');
+  if (budgetSel) {
+    const budgets = Object.values(state.budgets || {}).filter((b) => b && !b.deleted);
+    budgetSel.innerHTML =
+      '<option value="">Auto-match by category</option>' +
+      budgets.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`).join('');
+    budgetSel.value = existing?.budgetId || '';
+  }
+
+  document.getElementById('tx-amount').value = existing ? existing.amount : '';
+  document.getElementById('tx-note').value = existing ? existing.note || '' : '';
+  document.getElementById('tx-who').value = existing ? existing.who || thisPhoneRole : thisPhoneRole;
+  document.getElementById('tx-date').value = existing ? existing.date || getTodayISO() : getTodayISO();
+  document.getElementById('tx-sheet-title').textContent = existing
+    ? 'Edit Entry'
+    : activeTxType === 'income'
+      ? 'Add Income'
+      : 'Subtract Expense';
+  document.getElementById('tx-delete-btn').style.display = existing ? 'inline-flex' : 'none';
+
+  openSheet('tx-sheet-backdrop');
 }
 
-// --- Sharing ---
+// --- Sharing Helpers (Zero window.prompt) ---
+async function copyTextSafely(text, successMsg) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      showToast(successMsg);
+      return;
+    }
+  } catch {
+    // fallback below
+  }
+  showToast(`Room code: ${roomCode}`);
+}
+
 async function shareInviteLink() {
   const url = getShareUrl();
-  const text = `Join our live Family Budget! Open this link on your phone so our additions and expenses sync live:`;
-
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'Family Budget — Live Link', text, url });
+      await navigator.share({
+        title: 'Family Budget — Live Shared Room',
+        text: `Join our live Family Budget room (${roomCode}):`,
+        url,
+      });
       return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
+    } catch {
+      // user cancelled or share unavailable
     }
   }
-
-  try {
-    await navigator.clipboard.writeText(url);
-    showToast('Live invite link copied! Send it to your wife.', true);
-  } catch {
-    window.prompt('Copy and send this live link to your wife:', url);
-  }
+  await copyTextSafely(url, 'Invite link copied — send to your partner!');
 }
 
-// --- Event Listeners ---
+// --- Navigation ---
+function switchTab(tabName) {
+  document.querySelectorAll('.sheet-backdrop.open').forEach((b) => closeSheet(b.id));
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tabName}`);
+  });
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
+  });
+}
+
+// --- Global Event Wiring ---
 function wireEvents() {
   // Bottom navigation
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  // Top bar pills
-  document.getElementById('sync-status-btn').addEventListener('click', () => switchTab('settings'));
-  document.getElementById('user-switch-btn').addEventListener('click', () => {
+  // Top bar controls
+  document.getElementById('user-switch-btn')?.addEventListener('click', () => {
     thisPhoneRole = thisPhoneRole === 'partner1' ? 'partner2' : 'partner1';
     saveMeta();
     renderAll();
-    showToast(`This phone is now set to ${getWhoLabel(thisPhoneRole)}`);
+    showToast(`Switched to ${getWhoLabel(thisPhoneRole)}`);
   });
 
+  document.getElementById('sync-status-btn')?.addEventListener('click', () => switchTab('settings'));
+  document.getElementById('share-quick-btn')?.addEventListener('click', shareInviteLink);
+
   // Month switcher
-  document.getElementById('prev-month-btn').addEventListener('click', () => {
+  document.getElementById('prev-month-btn')?.addEventListener('click', () => {
     currentMonth = shiftMonth(currentMonth, -1);
     renderAll();
   });
-  document.getElementById('next-month-btn').addEventListener('click', () => {
+  document.getElementById('next-month-btn')?.addEventListener('click', () => {
     currentMonth = shiftMonth(currentMonth, 1);
     renderAll();
   });
 
-  // Quick Share + Add / Subtract buttons
-  document.getElementById('share-quick-btn').addEventListener('click', shareInviteLink);
-  document.getElementById('btn-share-link').addEventListener('click', shareInviteLink);
-  document.getElementById('btn-add-income').addEventListener('click', () => openTxSheet('income'));
-  document.getElementById('btn-sub-expense').addEventListener('click', () => openTxSheet('expense'));
+  // Quick Add / Subtract
+  document.getElementById('btn-add-income')?.addEventListener('click', () => openTxSheet('income'));
+  document.getElementById('btn-sub-expense')?.addEventListener('click', () => openTxSheet('expense'));
+  document.getElementById('tx-sheet-close')?.addEventListener('click', () => closeSheet('tx-sheet-backdrop'));
 
-  // Activity filter chips
+  document.querySelectorAll('#tx-type-toggle .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setTxType(btn.dataset.type));
+  });
+
+  document.getElementById('tx-category')?.addEventListener('change', (e) => {
+    activeTxCategory = e.target.value;
+    document.querySelectorAll('#tx-category-chips .cat-chip').forEach((b) => {
+      b.classList.toggle('active', b.dataset.cat === activeTxCategory);
+    });
+  });
+
+  document.getElementById('tx-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const id = document.getElementById('tx-id').value || makeId('tx');
+    const amountRaw = document.getElementById('tx-amount').value;
+    const amount = Number(amountRaw);
+    const category = document.getElementById('tx-category').value || activeTxCategory;
+    const budgetId = activeTxType === 'expense' ? (document.getElementById('tx-budget-select').value || null) : null;
+    const note = document.getElementById('tx-note').value.trim();
+    const who = document.getElementById('tx-who').value || thisPhoneRole;
+    const date = document.getElementById('tx-date').value || getTodayISO();
+
+    if (amountRaw === '' || !Number.isFinite(amount) || amount <= 0) {
+      showToast('Amount must be greater than 0');
+      return;
+    }
+
+    const now = Date.now();
+    mutateState((s) => {
+      const existing = s.transactions?.[id];
+      s.transactions[id] = {
+        ...(existing || {}),
+        id,
+        type: activeTxType,
+        amount: Math.round(amount * 100) / 100,
+        category,
+        budgetId: budgetId || existing?.budgetId || null,
+        note,
+        who,
+        date,
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        deleted: false,
+      };
+    }, activeTxType === 'income' ? 'Income added' : 'Expense logged');
+
+    closeSheet('tx-sheet-backdrop');
+  });
+
+  document.getElementById('tx-delete-btn')?.addEventListener('click', () => {
+    const id = document.getElementById('tx-id').value;
+    if (!id) return;
+    mutateState((s) => {
+      if (s.transactions?.[id]) {
+        s.transactions[id] = { ...s.transactions[id], deleted: true, updatedAt: Date.now() };
+      }
+    }, 'Entry deleted');
+    closeSheet('tx-sheet-backdrop');
+  });
+
+  // Activity filters
   document.querySelectorAll('#activity-filters .filter-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
-      activeFilter = chip.dataset.filter;
+      activeFilter = chip.dataset.filter || 'all';
       document.querySelectorAll('#activity-filters .filter-chip').forEach((c) => {
-        c.classList.toggle('active', c === chip);
+        c.classList.toggle('active', c.dataset.filter === activeFilter);
       });
       renderHome();
     });
   });
 
-  // TX Sheet
-  document.querySelectorAll('#tx-type-toggle .seg-btn').forEach((btn) => {
-    btn.addEventListener('click', () => setTxSheetType(btn.dataset.type));
+  // Settings tab actions
+  document.getElementById('btn-copy-code')?.addEventListener('click', () => {
+    copyTextSafely(roomCode, `Copied room code: ${roomCode}`);
   });
-  document.getElementById('tx-sheet-close').addEventListener('click', () => closeSheet('tx-sheet-backdrop'));
-  document.getElementById('tx-sheet-backdrop').addEventListener('click', (e) => {
-    if (e.target.id === 'tx-sheet-backdrop') closeSheet('tx-sheet-backdrop');
-  });
+  document.getElementById('btn-share-link')?.addEventListener('click', shareInviteLink);
 
-  document.getElementById('tx-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const id = document.getElementById('tx-id').value || makeId('tx');
-    const amount = parseFloat(document.getElementById('tx-amount').value);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      showToast('Enter an amount greater than 0.');
-      return;
-    }
-    const existing = state.transactions[id];
-    const now = Date.now();
-    const dateVal = document.getElementById('tx-date').value || getTodayISO();
-
-    state.transactions[id] = {
-      id,
-      type: activeTxType,
-      amount: Math.round(amount * 100) / 100,
-      category: activeTxCategory,
-      note: document.getElementById('tx-note').value.trim(),
-      who: document.getElementById('tx-who').value || thisPhoneRole,
-      date: dateVal,
-      createdAt: existing?.createdAt || now,
-      updatedAt: now,
-      deleted: false,
-    };
-
-    currentMonth = getMonthKey(dateVal);
-    closeSheet('tx-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-  });
-
-  document.getElementById('tx-delete-btn').addEventListener('click', () => {
-    const id = document.getElementById('tx-id').value;
-    if (!id || !state.transactions[id]) return;
-    state.transactions[id] = {
-      ...state.transactions[id],
-      deleted: true,
-      updatedAt: Date.now(),
-    };
-    closeSheet('tx-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-    showToast('Entry deleted & synced');
-  });
-
-  // Bill Sheet
-  document.getElementById('btn-new-bill').addEventListener('click', () => openBillSheet());
-  document.getElementById('bill-sheet-close').addEventListener('click', () => closeSheet('bill-sheet-backdrop'));
-  document.getElementById('bill-sheet-backdrop').addEventListener('click', (e) => {
-    if (e.target.id === 'bill-sheet-backdrop') closeSheet('bill-sheet-backdrop');
-  });
-
-  document.getElementById('bill-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const id = document.getElementById('bill-id').value || makeId('bill');
-    const existing = state.bills[id];
-    const amount = parseFloat(document.getElementById('bill-amount').value);
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    const now = Date.now();
-
-    state.bills[id] = {
-      id,
-      name: document.getElementById('bill-name').value.trim(),
-      amount: Math.round(amount * 100) / 100,
-      dueDay: document.getElementById('bill-due').value.trim(),
-      who: document.getElementById('bill-who').value || 'joint',
-      paidMonths: existing?.paidMonths || {},
-      createdAt: existing?.createdAt || now,
-      updatedAt: now,
-      deleted: false,
-    };
-
-    closeSheet('bill-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-  });
-
-  document.getElementById('bill-delete-btn').addEventListener('click', () => {
-    const id = document.getElementById('bill-id').value;
-    if (!id || !state.bills[id]) return;
-    state.bills[id] = { ...state.bills[id], deleted: true, updatedAt: Date.now() };
-    closeSheet('bill-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-  });
-
-  // Debt Sheet
-  document.getElementById('btn-new-debt').addEventListener('click', () => openDebtSheet());
-  document.getElementById('debt-sheet-close').addEventListener('click', () => closeSheet('debt-sheet-backdrop'));
-  document.getElementById('debt-sheet-backdrop').addEventListener('click', (e) => {
-    if (e.target.id === 'debt-sheet-backdrop') closeSheet('debt-sheet-backdrop');
-  });
-
-  document.getElementById('debt-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const id = document.getElementById('debt-id').value || makeId('debt');
-    const existing = state.debts[id];
-    const startingBalance = parseFloat(document.getElementById('debt-total').value);
-    const monthlyPlan = parseFloat(document.getElementById('debt-monthly').value) || 0;
-    if (!Number.isFinite(startingBalance) || startingBalance <= 0) return;
-    const now = Date.now();
-
-    state.debts[id] = {
-      id,
-      name: document.getElementById('debt-name').value.trim(),
-      startingBalance: Math.round(startingBalance * 100) / 100,
-      monthlyPlan: Math.round(monthlyPlan * 100) / 100,
-      paidAmount: existing?.paidAmount || 0,
-      createdAt: existing?.createdAt || now,
-      updatedAt: now,
-      deleted: false,
-    };
-
-    closeSheet('debt-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-  });
-
-  document.getElementById('debt-delete-btn').addEventListener('click', () => {
-    const id = document.getElementById('debt-id').value;
-    if (!id || !state.debts[id]) return;
-    state.debts[id] = { ...state.debts[id], deleted: true, updatedAt: Date.now() };
-    closeSheet('debt-sheet-backdrop');
-    renderAll();
-    scheduleBroadcast();
-  });
-
-  // Settings actions
-  document.getElementById('btn-copy-code').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(roomCode);
-      showToast('Room code copied!');
-    } catch {
-      window.prompt('Room code:', roomCode);
-    }
-  });
-
-  document.getElementById('btn-join-room').addEventListener('click', () => {
+  document.getElementById('btn-join-room')?.addEventListener('click', () => {
     const input = document.getElementById('join-room-input');
-    const parsed = extractRoomFromInput(input.value);
-    if (!parsed || parsed.length < 6) {
-      showToast('Enter a valid room code or invite link.');
+    const code = extractRoomFromInput(input?.value || '');
+    if (!code || code.length < 6) {
+      showToast('Enter a valid room code or invite link');
       return;
     }
-    input.value = '';
-    connectRoom(parsed, { announce: true });
+    if (input) input.value = '';
+    connectRoom(code, { announce: true });
   });
 
-  document.getElementById('btn-save-profile').addEventListener('click', () => {
-    const p1 = document.getElementById('input-partner1').value.trim() || 'Husband';
-    const p2 = document.getElementById('input-partner2').value.trim() || 'Wife';
-    const cur = document.getElementById('select-currency').value || 'XCG';
-    thisPhoneRole = document.getElementById('select-this-phone').value;
+  document.getElementById('btn-save-profile')?.addEventListener('click', () => {
+    const p1 = (document.getElementById('input-partner1')?.value || '').trim() || 'Husband';
+    const p2 = (document.getElementById('input-partner2')?.value || '').trim() || 'Wife';
+    const role = document.getElementById('select-this-phone')?.value;
+    const currency = document.getElementById('select-currency')?.value || 'XCG';
+
+    if (role === 'partner1' || role === 'partner2') {
+      thisPhoneRole = role;
+      saveMeta();
+    }
+
+    mutateState((s) => {
+      s.settings = {
+        ...(s.settings || {}),
+        partner1: p1,
+        partner2: p2,
+        currency,
+        updatedAt: Date.now(),
+      };
+    }, 'Profile saved & synced');
+  });
+
+  document.getElementById('btn-save-byok')?.addEventListener('click', () => {
+    const provider = document.getElementById('select-byok-provider')?.value || 'openai';
+    const apiKey = (document.getElementById('input-byok-key')?.value || '').trim();
+    if (!apiKey) {
+      showToast('Enter an API key or tap Clear Key');
+      return;
+    }
+    saveByokConfig({ provider, apiKey });
+    showToast('Vision API key saved locally on this device');
+  });
+
+  document.getElementById('btn-clear-byok')?.addEventListener('click', () => {
+    saveByokConfig(null);
+    const inByok = document.getElementById('input-byok-key');
+    if (inByok) inByok.value = '';
+    showToast('Local Vision API key cleared');
+  });
+
+  document.getElementById('btn-save-firebase')?.addEventListener('click', () => {
+    const raw = (document.getElementById('input-firebase-url')?.value || '').trim();
+    firebaseUrl = raw;
     saveMeta();
-
-    state.settings = {
-      currency: cur,
-      partner1: p1,
-      partner2: p2,
-      updatedAt: Date.now(),
-    };
-    renderAll();
-    scheduleBroadcast();
-    showToast('Profile saved & synced to both phones', true);
+    connectRoom(roomCode, { announce: false });
+    showToast(firebaseUrl ? 'Connected to Firebase RTDB sync' : 'Switched to built-in live sync', true);
   });
 
-  document.getElementById('btn-save-firebase').addEventListener('click', () => {
-    firebaseUrl = document.getElementById('input-firebase-url').value.trim();
-    saveMeta();
-    connectRoom(roomCode);
-    showToast(firebaseUrl ? 'Connected to Firebase RTDB' : 'Switched to built-in live sync');
-  });
-
-  document.getElementById('btn-export-json').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify({ roomCode, state }, null, 2)], {
-      type: 'application/json',
-    });
+  document.getElementById('btn-export-json')?.addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `family-budget-${roomCode}-${getTodayISO()}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Backup JSON exported');
   });
 
-  document.getElementById('input-import-json').addEventListener('change', async (e) => {
+  document.getElementById('input-import-json')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text());
-      const incoming = parsed.state || parsed;
-      const { state: merged } = mergeStates(state, incoming);
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const { state: merged } = mergeStates(state, parsed);
       state = merged;
-      renderAll();
       scheduleBroadcast();
-      showToast('Backup imported & synced live!', true);
+      renderAll();
+      showToast('Backup imported & merged', true);
     } catch {
-      showToast('Could not read backup file.');
+      showToast('Invalid JSON backup file');
     }
     e.target.value = '';
   });
 
-  // Mobile network & wake-from-sleep instant reconnect
-  window.addEventListener('online', () => mqttClient.reconnectNow());
+  // Backdrop click & Escape closes open sheets
+  document.querySelectorAll('.sheet-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        closeSheet(backdrop.id);
+      }
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      document.querySelectorAll('.sheet-backdrop.open').forEach((b) => closeSheet(b.id));
+    }
+  });
+
+  // Network & visibility lifecycle
+  window.addEventListener('online', () => {
+    if (!firebaseUrl) mqttClient.reconnectNow();
+    broadcastState();
+  });
   window.addEventListener('offline', () => updateSyncBadge('offline'));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && !firebaseUrl) {
       mqttClient.reconnectNow();
     }
   });
@@ -1089,19 +1076,25 @@ function wireEvents() {
   });
 }
 
-function switchTab(tabName) {
-  document.querySelectorAll('.tab-panel').forEach((p) => {
-    p.classList.toggle('active', p.id === `tab-${tabName}`);
-  });
-  document.querySelectorAll('.nav-item').forEach((n) => {
-    n.classList.toggle('active', n.dataset.tab === tabName);
-  });
-}
-
 // --- Boot ---
-wireEvents();
-connectRoom(resolveInitialRoom());
+async function boot() {
+  wireEvents();
+  initBudgetsUI(uiCtx);
+  initReceiptsUI(uiCtx);
 
-if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  const initialRoom = resolveInitialRoom();
+  await connectRoom(initialRoom, { announce: false });
+
+  // Handle PWA ?action=scan shortcut
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('action') === 'scan') {
+    openReceiptScanner(uiCtx, { mode: 'photo' });
+  }
+
+  // Register Service Worker v2
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 }
+
+boot();

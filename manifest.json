@@ -1,17 +1,32 @@
 {
   "name": "Family Budget",
   "short_name": "Budget",
-  "description": "Live-synced household budget tracker for two phones.",
+  "description": "Live-synced household budget, progressive groceries tracker, receipt scanner, bills calendar, and debt payoff PWA for two phones.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#F6F5F0",
-  "theme_color": "#0F766E",
+  "theme_color": "#006a67",
   "icons": [
     {
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Scan Receipt",
+      "short_name": "Scan",
+      "description": "Snap a receipt photo or paste receipt text to log and categorize immediately",
+      "url": "./?action=scan",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
     }
   ]
 }
