@@ -307,7 +307,10 @@ function renderBillsList(ctx, container, bills, monthKey, cur) {
               aria-label="Toggle paid for ${escapeHtml(bill.name)}"
             >✓</button>
             <div class="bill-info" data-edit-bill="${escapeHtml(bill.id)}">
-              <div class="bill-name">${escapeHtml(bill.name)}</div>
+              <div class="bill-name">
+                ${escapeHtml(bill.name)}
+                ${bill.isPersonal ? `<span class="owner-pill ${bill.who === 'partner2' ? 'owner-p2' : 'owner-p1'}" style="margin-left: 6px; vertical-align: middle;">Personal</span>` : ''}
+              </div>
               <div class="bill-sub">Due ${escapeHtml(formatDueLabel(bill.dueDay))} • ${statusText}</div>
             </div>
             <div class="bill-amounts tabular">
@@ -475,6 +478,8 @@ function openBillSheet(ctx, billId = null) {
   document.getElementById('bill-due-day').value = existing ? String(existing.dueDay ?? '') : '';
   document.getElementById('bill-category').value = existing ? existing.category || 'utilities' : 'utilities';
   document.getElementById('bill-who').value = existing ? existing.who || 'joint' : 'joint';
+  const personalEl = document.getElementById('bill-personal');
+  if (personalEl) personalEl.checked = Boolean(existing?.isPersonal);
   document.getElementById('bill-sheet-title').textContent = existing ? 'Edit Monthly Bill' : 'Add Monthly Bill';
   document.getElementById('bill-delete-btn').style.display = existing ? 'inline-flex' : 'none';
 
@@ -742,7 +747,11 @@ export function initBudgetsUI(ctx) {
     const amount = Number(amountRaw);
     const dueDay = parseDueDayInput(document.getElementById('bill-due-day').value);
     const category = document.getElementById('bill-category').value || 'utilities';
-    const who = document.getElementById('bill-who').value || 'joint';
+    const isPersonal = Boolean(document.getElementById('bill-personal')?.checked);
+    let who = document.getElementById('bill-who').value || 'joint';
+    if (isPersonal && who === 'joint') {
+      who = ctx.getActiveRole();
+    }
 
     if (!name) {
       ctx.showToast('Please enter a bill name');
@@ -764,6 +773,7 @@ export function initBudgetsUI(ctx) {
         dueDay,
         category,
         who,
+        isPersonal,
         paidMonths: existing?.paidMonths || {},
         paidMonthsUpdatedAt: existing?.paidMonthsUpdatedAt || {},
         createdAt: existing?.createdAt || now,

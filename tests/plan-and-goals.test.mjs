@@ -215,3 +215,26 @@ test('computeBillReallocationAdvice recommends balanced bill assignments and cat
     advice.plan.totalSharedCosts
   );
 });
+
+test('personal bills (isPersonal: true) are excluded from Fair Split and Who-Pays-What suggestions', () => {
+  const s = createEmptyState();
+  s.transactions.inc1 = { id: 'inc1', type: 'income', amount: 3000, who: 'partner1', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.transactions.inc2 = { id: 'inc2', type: 'income', amount: 3000, who: 'partner2', date: '2026-12-01', updatedAt: 100, deleted: false };
+
+  // Shared Rent 2000 + Personal Child Allowance 500 (Partner 1 only)
+  s.bills.rent = { id: 'rent', name: 'Rent', amount: 2000, who: 'joint', isPersonal: false, updatedAt: 100, deleted: false };
+  s.bills.child = { id: 'child', name: 'Child Allowance', amount: 500, who: 'partner1', isPersonal: true, paidMonths: { '2026-12': true }, updatedAt: 100, deleted: false };
+  s.transactions.tx_child = { id: 'billtx_child_2026-12', type: 'expense', amount: 500, billId: 'child', who: 'partner1', date: '2026-12-02', updatedAt: 100, deleted: false };
+
+  const advice = computeBillReallocationAdvice(s, '2026-12');
+  assert.equal(advice.plan.totalSharedCosts, 2000, 'Child allowance must NOT be in shared costs');
+  assert.equal(advice.plan.partner1FairShare, 1000);
+  assert.equal(advice.plan.partner2FairShare, 1000);
+  assert.equal(advice.plan.partner1Paid, 0, 'Paying own personal bill must NOT count as shared contribution');
+  assert.equal(advice.plan.partner1PersonalBills, 500);
+  assert.equal(advice.plan.partner1PersonalLeftover, 1500, '3000 - 1000 fair share - 500 personal bill');
+  assert.equal(advice.plan.partner2PersonalLeftover, 2000, 'Partner 2 unaffected by Partner 1 personal bill');
+
+  const allSuggestedIds = [...advice.recommendedP1, ...advice.recommendedP2].map((i) => i.id);
+  assert.ok(!allSuggestedIds.includes('child'), 'Personal bill must NEVER appear in Who-Pays-What reallocation');
+});

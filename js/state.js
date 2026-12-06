@@ -812,6 +812,13 @@ export function computeFairSplitPlan(state, monthKey) {
 
   const billIdsWithTx = new Set();
 
+  const personalBillIds = new Set();
+  for (const bill of Object.values(state?.bills || {})) {
+    if (bill && !bill.deleted && bill.isPersonal) {
+      personalBillIds.add(bill.id);
+    }
+  }
+
   for (const [key, tx] of Object.entries(state?.transactions || {})) {
     if (!tx || tx.deleted) continue;
     if (getMonthKey(tx.date) !== monthKey) continue;
@@ -824,12 +831,16 @@ export function computeFairSplitPlan(state, monthKey) {
     } else if (tx.type === 'expense') {
       // Skip personal-goal-only withdrawals from shared household contribution tracking
       if (tx.personalGoalOnly) continue;
-      if (tx.billId) billIdsWithTx.add(tx.billId);
+
+      let linkedBillId = tx.billId || null;
       const idStr = String(tx.id || key || '');
-      if (idStr.startsWith('billtx_')) {
+      if (!linkedBillId && idStr.startsWith('billtx_')) {
         const parts = idStr.split('_');
-        if (parts.length >= 3) billIdsWithTx.add(parts.slice(1, -1).join('_'));
+        if (parts.length >= 3) linkedBillId = parts.slice(1, -1).join('_');
       }
+      if (linkedBillId) billIdsWithTx.add(linkedBillId);
+      // Personal bills (e.g. child allowance) do not count as shared household contributions
+      if (linkedBillId && personalBillIds.has(linkedBillId)) continue;
 
       if (tx.who === 'partner1') partner1Paid += amt;
       else if (tx.who === 'partner2') partner2Paid += amt;
@@ -847,11 +858,18 @@ export function computeFairSplitPlan(state, monthKey) {
     else jointIncome += amt;
   }
 
-  // Include any bill marked paid in paidMonths without a linked transaction
+  // Separate shared bills from personal bills (e.g. child allowance)
   let plannedBills = 0;
+  let partner1PersonalBills = 0;
+  let partner2PersonalBills = 0;
   for (const bill of Object.values(state?.bills || {})) {
     if (!bill || bill.deleted) continue;
     const amt = Math.max(0, safeNum(bill.amount));
+    if (bill.isPersonal) {
+      if (bill.who === 'partner2') partner2PersonalBills += amt;
+      else partner1PersonalBills += amt;
+      continue;
+    }
     plannedBills += amt;
     if (bill.paidMonths?.[monthKey] && !billIdsWithTx.has(bill.id)) {
       if (bill.who === 'partner1') partner1Paid += amt;
@@ -914,8 +932,15 @@ export function computeFairSplitPlan(state, monthKey) {
   const partner1Remaining = round2(partner1FairShare - partner1Paid);
   const partner2Remaining = round2(partner2FairShare - partner2Paid);
 
-  const partner1PersonalLeftover = round2(effP1Income - partner1FairShare - partner1PersonalMonthly);
-  const partner2PersonalLeftover = round2(effP2Income - partner2FairShare - partner2PersonalMonthly);
+  partner1PersonalBills = round2(partner1PersonalBills);
+  partner2PersonalBills = round2(partner2PersonalBills);
+
+  const partner1PersonalLeftover = round2(
+    effP1Income - partner1FairShare - partner1PersonalMonthly - partner1PersonalBills
+  );
+  const partner2PersonalLeftover = round2(
+    effP2Income - partner2FairShare - partner2PersonalMonthly - partner2PersonalBills
+  );
 
   const householdLeftover = round2(totalIncome - totalSharedCosts);
   const rawSavings = round2(Math.max(0, safeNum(state?.settings?.savingsPotMonthly)));
@@ -965,6 +990,8 @@ export function computeFairSplitPlan(state, monthKey) {
     jointPaid,
     partner1Remaining,
     partner2Remaining,
+    partner1PersonalBills,
+    partner2PersonalBills,
     partner1PersonalMonthly: round2(partner1PersonalMonthly),
     partner2PersonalMonthly: round2(partner2PersonalMonthly),
     partner1PersonalLeftover,
@@ -988,7 +1015,7 @@ export function computeBillReallocationAdvice(state, monthKey) {
   const items = [];
 
   for (const bill of Object.values(state?.bills || {})) {
-    if (!bill || bill.deleted) continue;
+    if (!bill || bill.deleted || bill.isPersonal) continue;
     const amt = round2(Math.max(0, safeNum(bill.amount)));
     if (amt <= 0) continue;
     const status = computeBillStatus(state, bill.id, monthKey);

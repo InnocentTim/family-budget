@@ -207,6 +207,11 @@ export function renderFairSplitPlan(ctx) {
           </div>
           <div class="split-status-row">${p1Status}</div>
           ${
+            plan.partner1PersonalBills > 0
+              ? `<div class="split-personal-left">Personal bills: <strong class="tabular">${escapeHtml(formatMoney(plan.partner1PersonalBills, cur))}</strong></div>`
+              : ''
+          }
+          ${
             plan.hasIncome
               ? `<div class="split-personal-left">Personal leftover: <strong class="tabular">${escapeHtml(formatMoney(plan.partner1PersonalLeftover, cur))}</strong></div>`
               : ''
@@ -231,6 +236,11 @@ export function renderFairSplitPlan(ctx) {
             <strong class="tabular">${escapeHtml(formatMoney(plan.partner2Paid, cur))}</strong>
           </div>
           <div class="split-status-row">${p2Status}</div>
+          ${
+            plan.partner2PersonalBills > 0
+              ? `<div class="split-personal-left">Personal bills: <strong class="tabular">${escapeHtml(formatMoney(plan.partner2PersonalBills, cur))}</strong></div>`
+              : ''
+          }
           ${
             plan.hasIncome
               ? `<div class="split-personal-left">Personal leftover: <strong class="tabular">${escapeHtml(formatMoney(plan.partner2PersonalLeftover, cur))}</strong></div>`
