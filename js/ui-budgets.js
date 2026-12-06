@@ -91,9 +91,29 @@ export function renderProgressiveBudgets(ctx) {
       <div class="empty-state">
         <div class="empty-icon">🛒</div>
         <strong>No progressive budgets yet</strong>
-        <span>Tap + Budget to track groceries, fuel, or variable spending bit by bit.</span>
+        <span>Track groceries, fuel, or variable spending bit by bit — both uploaded receipts and manual purchases count toward your cap.</span>
+        <button id="btn-quick-groceries-700" class="btn btn-primary btn-sm" style="margin-top: 10px;" type="button">
+          + Start Groceries Budget (${escapeHtml(cur)} 700)
+        </button>
       </div>
     `;
+    document.getElementById('btn-quick-groceries-700')?.addEventListener('click', () => {
+      const now = Date.now();
+      const id = makeId('bgt');
+      ctx.mutateState((s) => {
+        if (!s.budgets) s.budgets = {};
+        s.budgets[id] = {
+          id,
+          name: 'Food & Groceries',
+          category: 'groceries',
+          icon: '🛒',
+          monthlyLimit: 700,
+          createdAt: now,
+          updatedAt: now,
+          deleted: false,
+        };
+      }, `Started Food & Groceries (${cur} 700/mo) budget!`);
+    });
     return;
   }
 
@@ -145,10 +165,32 @@ export function renderProgressiveBudgets(ctx) {
             <span class="budget-percent" data-testid="budget-percent">${pctText}</span>
             <span>Left: <strong class="budget-remaining${p.remaining < 0 ? ' over' : ''}" data-testid="budget-remaining">${escapeHtml(remainingFormatted)}</strong></span>
           </div>
+
+          <div class="budget-quick-actions">
+            <button class="btn btn-sm" type="button" data-budget-scan="${escapeHtml(budget.id)}">📷 Scan Receipt</button>
+            <button class="btn btn-sm" type="button" data-budget-spend="${escapeHtml(budget.id)}" data-budget-cat="${escapeHtml(budget.category || 'groceries')}">− Manual Spend</button>
+          </div>
         </div>
       `;
     })
     .join('');
+
+  container.querySelectorAll('[data-budget-scan]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.openReceiptScanner?.({ mode: 'photo' });
+    });
+  });
+
+  container.querySelectorAll('[data-budget-spend]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctx.openTxSheet?.('expense', null, {
+        category: btn.dataset.budgetCat || 'groceries',
+        budgetId: btn.dataset.budgetSpend,
+      });
+    });
+  });
 
   container.querySelectorAll('.budget-card').forEach((card) => {
     card.addEventListener('click', () => {

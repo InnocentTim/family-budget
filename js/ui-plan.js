@@ -1,12 +1,13 @@
 import {
   makeId,
-  computeFairSplitPlan,
+  computeBillReallocationAdvice,
   computeGoalProgress,
   formatMoney,
   getTodayISO,
 } from './state.js';
 
 let activeGoalFilter = 'all';
+let showReallocationDetails = false;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -31,7 +32,13 @@ function getOwnerBadge(state, owner) {
   return { label: 'Shared Pot', cls: 'owner-joint' };
 }
 
-// --- Fair Split & Household Leftover Plan ---
+function getLeftoverModeLabel(mode) {
+  if (mode === 'ratio_2_1') return '2/3 Savings • 1/3 Street';
+  if (mode === 'fixed_street') return 'Fixed Street → Rest Savings';
+  return 'Custom Plan';
+}
+
+// --- Fair Split, Reallocation Advisor & Household Leftover Plan ---
 
 export function renderFairSplitPlan(ctx) {
   const container = document.getElementById('fair-split-container');
@@ -41,7 +48,8 @@ export function renderFairSplitPlan(ctx) {
   const monthKey = ctx.getCurrentMonth();
   const cur = state.settings?.currency || 'XCG';
   const { p1, p2 } = getPartnerNames(state);
-  const plan = computeFairSplitPlan(state, monthKey);
+  const advice = computeBillReallocationAdvice(state, monthKey);
+  const { plan } = advice;
 
   const p1Status =
     plan.partner1Remaining > 0.005
@@ -57,6 +65,102 @@ export function renderFairSplitPlan(ctx) {
         ? `<span class="split-rem ahead">Ahead by ${escapeHtml(formatMoney(Math.abs(plan.partner2Remaining), cur))}</span>`
         : `<span class="split-rem ahead">Even ✓</span>`;
 
+  // Concrete right-now catch-up advice banner
+  let adviceBannerHtml = '';
+  if (plan.hasIncome && advice.catchUpPartner && advice.catchUpAmount >= 1) {
+    const behindName = advice.catchUpPartner === 'partner1' ? p1 : p2;
+    const aheadName = advice.aheadPartner === 'partner1' ? p1 : advice.aheadPartner === 'partner2' ? p2 : null;
+    const itemList = advice.suggestedNextToPay
+      .slice(0, 3)
+      .map((it) => `<strong>${escapeHtml(it.name)}</strong> (${escapeHtml(formatMoney(it.amount, cur))})`)
+      .join(', ');
+
+    const parts = [];
+    if (itemList) {
+      parts.push(`<strong>${escapeHtml(behindName)}</strong> should cover ${itemList} next`);
+    }
+    if (aheadName && advice.reimburseAmount >= 1) {
+      parts.push(
+        `${itemList ? 'and/or ' : `<strong>${escapeHtml(behindName)}</strong> can `}send <strong>${escapeHtml(formatMoney(advice.reimburseAmount, cur))}</strong> to <strong>${escapeHtml(aheadName)}</strong>`
+      );
+    }
+    if (parts.length > 0) {
+      adviceBannerHtml = `
+        <div class="advice-box" data-testid="rebalance-advice">
+          <div class="advice-title">💡 How to balance this month</div>
+          <div class="advice-text">${parts.join(' ')} to hit your ${plan.partner1SharePct.toFixed(0)}% / ${plan.partner2SharePct.toFixed(0)}% fair split.</div>
+        </div>
+      `;
+    }
+  }
+
+  // Collapsible Recommended Monthly Who-Pays-What Plan
+  const hasSharedItems = advice.recommendedP1.length > 0 || advice.recommendedP2.length > 0;
+  let reallocationPanelHtml = '';
+  if (hasSharedItems) {
+    const p1List =
+      advice.recommendedP1.length > 0
+        ? advice.recommendedP1
+            .map(
+              (it) =>
+                `<div class="realloc-item"><span>${escapeHtml(it.name)}</span><strong class="tabular">${escapeHtml(formatMoney(it.amount, cur))}</strong></div>`
+            )
+            .join('')
+        : '<div class="realloc-empty">None assigned</div>';
+
+    const p2List =
+      advice.recommendedP2.length > 0
+        ? advice.recommendedP2
+            .map(
+              (it) =>
+                `<div class="realloc-item"><span>${escapeHtml(it.name)}</span><strong class="tabular">${escapeHtml(formatMoney(it.amount, cur))}</strong></div>`
+            )
+            .join('')
+        : '<div class="realloc-empty">None assigned</div>';
+
+    const transferNote = advice.monthlyBalanceTransfer
+      ? `<div class="realloc-transfer">
+           Monthly balance transfer: <strong>${escapeHtml(advice.monthlyBalanceTransfer.from === 'partner1' ? p1 : p2)}</strong> → <strong>${escapeHtml(advice.monthlyBalanceTransfer.to === 'partner1' ? p1 : p2)}</strong> (${escapeHtml(formatMoney(advice.monthlyBalanceTransfer.amount, cur))}/mo)
+         </div>`
+      : '<div class="realloc-transfer">Exact match — no monthly transfer needed! ✓</div>';
+
+    reallocationPanelHtml = `
+      <div class="realloc-wrap">
+        <button id="btn-toggle-realloc" class="realloc-toggle" type="button">
+          <span>⚖️ Suggested "Who Pays What" Plan</span>
+          <span>${showReallocationDetails ? '▲' : '▼'}</span>
+        </button>
+        ${
+          showReallocationDetails
+            ? `
+          <div class="realloc-body">
+            <div class="realloc-grid">
+              <div class="realloc-col">
+                <div class="realloc-col-head">${escapeHtml(p1)} pays <span class="tabular">(${escapeHtml(formatMoney(advice.p1AssignedTotal, cur))})</span></div>
+                ${p1List}
+              </div>
+              <div class="realloc-col">
+                <div class="realloc-col-head">${escapeHtml(p2)} pays <span class="tabular">(${escapeHtml(formatMoney(advice.p2AssignedTotal, cur))})</span></div>
+                ${p2List}
+              </div>
+            </div>
+            ${transferNote}
+            <button id="btn-apply-realloc" class="btn btn-sm btn-block" style="margin-top: 8px;" type="button">
+              Apply Suggested Owners to Bills
+            </button>
+          </div>
+        `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  // Find first shared savings pot (e.g. "New rent house") for 1-tap monthly deposit
+  const sharedGoals = Object.values(state.goals || {}).filter(
+    (g) => g && !g.deleted && (g.owner === 'joint' || !g.owner)
+  );
+  const primarySavingsGoal = sharedGoals[0] || null;
   const leftoverCls = plan.householdLeftover < 0 ? 'out' : 'in';
   const unallocCls = plan.unallocatedLeftover < 0 ? 'out' : 'in';
 
@@ -135,11 +239,18 @@ export function renderFairSplitPlan(ctx) {
         </div>
       </div>
 
+      ${adviceBannerHtml}
+      ${reallocationPanelHtml}
+
       ${
         plan.jointPaid > 0
           ? `<div class="split-joint-note">Jointly paid this month: <strong class="tabular">${escapeHtml(formatMoney(plan.jointPaid, cur))}</strong></div>`
           : ''
       }
+
+      <div class="leftover-header-row">
+        <span class="leftover-rule-pill">${escapeHtml(getLeftoverModeLabel(plan.leftoverMode))}</span>
+      </div>
 
       <div class="leftover-strip">
         <div class="leftover-cell">
@@ -148,7 +259,7 @@ export function renderFairSplitPlan(ctx) {
         </div>
         <div class="leftover-cell">
           <span class="leftover-lbl">🏦 Savings Pot</span>
-          <strong class="tabular">${escapeHtml(formatMoney(plan.savingsPotMonthly, cur))}</strong>
+          <strong class="tabular in">${escapeHtml(formatMoney(plan.savingsPotMonthly, cur))}</strong>
         </div>
         <div class="leftover-cell">
           <span class="leftover-lbl">🚶 Street Money</span>
@@ -159,20 +270,116 @@ export function renderFairSplitPlan(ctx) {
           <strong class="tabular ${unallocCls}">${escapeHtml(formatMoney(plan.unallocatedLeftover, cur))}</strong>
         </div>
       </div>
+
+      ${
+        primarySavingsGoal && plan.savingsPotMonthly > 0
+          ? `<button id="btn-deposit-leftover-goal" class="btn btn-primary btn-sm btn-block" style="margin-top: 10px;" type="button">
+               🏦 Save ${escapeHtml(formatMoney(plan.savingsPotMonthly, cur))} into "${escapeHtml(primarySavingsGoal.name)}"
+             </button>`
+          : ''
+      }
     </div>
   `;
 
   document.getElementById('btn-edit-leftover-plan')?.addEventListener('click', () => {
     openLeftoverPlanSheet(ctx);
   });
+
+  document.getElementById('btn-toggle-realloc')?.addEventListener('click', () => {
+    showReallocationDetails = !showReallocationDetails;
+    renderFairSplitPlan(ctx);
+  });
+
+  document.getElementById('btn-apply-realloc')?.addEventListener('click', () => {
+    const now = Date.now();
+    let updated = 0;
+    for (const item of advice.recommendedP1) {
+      if (item.kind === 'bill' && state.bills?.[item.id]) {
+        state.bills[item.id] = { ...state.bills[item.id], who: 'partner1', updatedAt: now };
+        updated++;
+      }
+    }
+    for (const item of advice.recommendedP2) {
+      if (item.kind === 'bill' && state.bills?.[item.id]) {
+        state.bills[item.id] = { ...state.bills[item.id], who: 'partner2', updatedAt: now };
+        updated++;
+      }
+    }
+    ctx.renderAll();
+    ctx.scheduleBroadcast();
+    ctx.showToast(
+      updated > 0 ? `Updated ${updated} bill assignments for a fair split` : 'No recurring bills to update',
+      true
+    );
+  });
+
+  document.getElementById('btn-deposit-leftover-goal')?.addEventListener('click', () => {
+    if (!primarySavingsGoal || plan.savingsPotMonthly <= 0) return;
+    const now = Date.now();
+    const entryId = makeId('ge');
+    const entries = { ...(primarySavingsGoal.entries || {}) };
+    entries[entryId] = {
+      id: entryId,
+      type: 'save',
+      amount: plan.savingsPotMonthly,
+      note: `Monthly savings (${monthKey})`,
+      who: 'joint',
+      date: getTodayISO(),
+      createdAt: now,
+      updatedAt: now,
+      deleted: false,
+    };
+    state.goals[primarySavingsGoal.id] = {
+      ...primarySavingsGoal,
+      entries,
+      updatedAt: now,
+    };
+    ctx.renderAll();
+    ctx.scheduleBroadcast();
+    ctx.showToast(
+      `Deposited ${formatMoney(plan.savingsPotMonthly, cur)} into "${primarySavingsGoal.name}"`,
+      true
+    );
+  });
+}
+
+function updateLeftoverModeUI() {
+  const mode = document.getElementById('leftover-mode-select')?.value || 'ratio_2_1';
+  const streetField = document.getElementById('leftover-street-field');
+  const savingsField = document.getElementById('leftover-savings-field');
+  const hint = document.getElementById('leftover-mode-hint');
+
+  if (mode === 'ratio_2_1') {
+    if (streetField) streetField.style.display = 'none';
+    if (savingsField) savingsField.style.display = 'none';
+    if (hint) hint.textContent = 'Automatically puts 2/3 (66.7%) of your leftover into Savings and 1/3 (33.3%) into Street Money every month.';
+  } else if (mode === 'fixed_street') {
+    if (streetField) streetField.style.display = 'block';
+    if (savingsField) savingsField.style.display = 'none';
+    if (hint) hint.textContent = 'Sets a fixed monthly Street Money allowance (e.g., XCG 700), and sends 100% of the remaining leftover to Savings.';
+  } else {
+    if (streetField) streetField.style.display = 'block';
+    if (savingsField) savingsField.style.display = 'block';
+    if (hint) hint.textContent = 'Set custom monthly amounts for both Savings Pot and Street Money.';
+  }
 }
 
 function openLeftoverPlanSheet(ctx) {
   const state = ctx.getState();
+  const modeSel = document.getElementById('leftover-mode-select');
   const savIn = document.getElementById('leftover-savings-input');
   const strIn = document.getElementById('leftover-street-input');
+
+  const currentMode =
+    state.settings?.leftoverMode ||
+    (Number(state.settings?.savingsPotMonthly || 0) > 0 || Number(state.settings?.streetMoneyMonthly || 0) > 0
+      ? 'fixed'
+      : 'ratio_2_1');
+
+  if (modeSel) modeSel.value = currentMode;
   if (savIn) savIn.value = state.settings?.savingsPotMonthly || '';
   if (strIn) strIn.value = state.settings?.streetMoneyMonthly || '';
+  updateLeftoverModeUI();
   ctx.openSheet('leftover-sheet-backdrop');
 }
 
@@ -452,7 +659,8 @@ export function wirePlanEvents(ctx) {
     );
   });
 
-  // Leftover Plan sheet (Savings Pot & Street Money)
+  // Leftover Plan sheet (2/3-1/3, Fixed Street + Rest Savings, Custom)
+  document.getElementById('leftover-mode-select')?.addEventListener('change', updateLeftoverModeUI);
   document.getElementById('leftover-sheet-close')?.addEventListener('click', () => ctx.closeSheet('leftover-sheet-backdrop'));
   document.getElementById('leftover-sheet-backdrop')?.addEventListener('click', (e) => {
     if (e.target.id === 'leftover-sheet-backdrop') ctx.closeSheet('leftover-sheet-backdrop');
@@ -461,11 +669,13 @@ export function wirePlanEvents(ctx) {
   document.getElementById('leftover-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const state = ctx.getState();
+    const leftoverMode = document.getElementById('leftover-mode-select')?.value || 'ratio_2_1';
     const savingsPotMonthly = Math.max(0, parseFloat(document.getElementById('leftover-savings-input').value) || 0);
     const streetMoneyMonthly = Math.max(0, parseFloat(document.getElementById('leftover-street-input').value) || 0);
 
     state.settings = {
       ...state.settings,
+      leftoverMode,
       savingsPotMonthly: Math.round(savingsPotMonthly * 100) / 100,
       streetMoneyMonthly: Math.round(streetMoneyMonthly * 100) / 100,
       updatedAt: Date.now(),

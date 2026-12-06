@@ -947,15 +947,24 @@
       </div>
 
       <form id="leftover-form">
-        <p class="settings-desc">Decide how much of your monthly leftover goes into your Savings Pot and Street / Pocket Money.</p>
+        <p class="settings-desc">Choose how your monthly Household Leftover splits between your Savings Pot and Street Money.</p>
         <div class="field">
-          <label for="leftover-savings-input">🏦 Monthly Savings Pot</label>
-          <input id="leftover-savings-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 400.00" />
+          <label for="leftover-mode-select">Split Rule</label>
+          <select id="leftover-mode-select" class="select">
+            <option value="ratio_2_1">2/3 Savings Pot • 1/3 Street Money (Auto)</option>
+            <option value="fixed_street">Fixed Street Money → Rest to Savings Pot</option>
+            <option value="fixed">Custom Fixed Amounts</option>
+          </select>
         </div>
-        <div class="field">
+        <div class="field" id="leftover-street-field">
           <label for="leftover-street-input">🚶 Monthly Street / Pocket Money</label>
-          <input id="leftover-street-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 300.00" />
+          <input id="leftover-street-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 700.00" />
         </div>
+        <div class="field" id="leftover-savings-field">
+          <label for="leftover-savings-input">🏦 Monthly Savings Pot</label>
+          <input id="leftover-savings-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 800.00" />
+        </div>
+        <div id="leftover-mode-hint" class="helper-note" style="margin-bottom: 12px;"></div>
         <button class="btn btn-primary btn-block" type="submit">Save Plan &amp; Sync Live</button>
       </form>
     </div>

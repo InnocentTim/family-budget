@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-budget-v3';
+const CACHE_NAME = 'family-budget-v4';
 const CDN_CACHE_NAME = 'family-budget-cdn-v2';
 
 const ASSETS = [

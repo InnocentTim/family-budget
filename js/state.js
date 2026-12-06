@@ -918,9 +918,33 @@ export function computeFairSplitPlan(state, monthKey) {
   const partner2PersonalLeftover = round2(effP2Income - partner2FairShare - partner2PersonalMonthly);
 
   const householdLeftover = round2(totalIncome - totalSharedCosts);
-  const savingsPotMonthly = round2(Math.max(0, safeNum(state?.settings?.savingsPotMonthly)));
-  const streetMoneyMonthly = round2(Math.max(0, safeNum(state?.settings?.streetMoneyMonthly)));
-  const unallocatedLeftover = round2(householdLeftover - savingsPotMonthly - streetMoneyMonthly);
+  const rawSavings = round2(Math.max(0, safeNum(state?.settings?.savingsPotMonthly)));
+  const rawStreet = round2(Math.max(0, safeNum(state?.settings?.streetMoneyMonthly)));
+  const explicitMode = state?.settings?.leftoverMode;
+  const leftoverMode =
+    explicitMode === 'ratio_2_1' || explicitMode === 'fixed_street' || explicitMode === 'fixed'
+      ? explicitMode
+      : rawSavings > 0 || rawStreet > 0
+        ? 'fixed'
+        : 'ratio_2_1';
+
+  let savingsPotMonthly = rawSavings;
+  let streetMoneyMonthly = rawStreet;
+  let unallocatedLeftover = 0;
+
+  if (leftoverMode === 'ratio_2_1') {
+    const pos = Math.max(0, householdLeftover);
+    savingsPotMonthly = round2((pos * 2) / 3);
+    streetMoneyMonthly = round2(pos - savingsPotMonthly);
+    unallocatedLeftover = householdLeftover < 0 ? householdLeftover : 0;
+  } else if (leftoverMode === 'fixed_street') {
+    const pos = Math.max(0, householdLeftover);
+    streetMoneyMonthly = round2(Math.min(pos, rawStreet));
+    savingsPotMonthly = round2(Math.max(0, pos - streetMoneyMonthly));
+    unallocatedLeftover = householdLeftover < 0 ? householdLeftover : 0;
+  } else {
+    unallocatedLeftover = round2(householdLeftover - savingsPotMonthly - streetMoneyMonthly);
+  }
 
   return {
     hasIncome,
@@ -946,9 +970,183 @@ export function computeFairSplitPlan(state, monthKey) {
     partner1PersonalLeftover,
     partner2PersonalLeftover,
     householdLeftover,
+    leftoverMode,
     savingsPotMonthly,
     streetMoneyMonthly,
     unallocatedLeftover,
+  };
+}
+
+/**
+ * Recommends a fair bill/budget assignment ("Who Should Pay What") so each
+ * partner's assigned obligations match their income-proportional fair share
+ * as closely as possible, plus concrete right-now catch-up advice for the
+ * current month.
+ */
+export function computeBillReallocationAdvice(state, monthKey) {
+  const plan = computeFairSplitPlan(state, monthKey);
+  const items = [];
+
+  for (const bill of Object.values(state?.bills || {})) {
+    if (!bill || bill.deleted) continue;
+    const amt = round2(Math.max(0, safeNum(bill.amount)));
+    if (amt <= 0) continue;
+    const status = computeBillStatus(state, bill.id, monthKey);
+    items.push({
+      id: bill.id,
+      kind: 'bill',
+      name: bill.name || 'Bill',
+      amount: amt,
+      remainingUnpaid: round2(Math.max(0, status.remaining)),
+      currentWho: bill.who || 'joint',
+    });
+  }
+
+  for (const budget of Object.values(state?.budgets || {})) {
+    if (!budget || budget.deleted) continue;
+    const amt = round2(Math.max(0, safeNum(budget.monthlyLimit)));
+    if (amt <= 0) continue;
+    const prog = computeBudgetProgress(state, budget.id, monthKey);
+    items.push({
+      id: budget.id,
+      kind: 'budget',
+      name: budget.name || 'Budget',
+      amount: amt,
+      remainingUnpaid: round2(Math.max(0, prog.remaining)),
+      currentWho: 'joint',
+    });
+  }
+
+  for (const debt of Object.values(state?.debts || {})) {
+    if (!debt || debt.deleted) continue;
+    const summary = computeDebtSummary(debt, state);
+    if (summary.isDebtFree) continue;
+    const amt = round2(Math.max(0, safeNum(debt.monthlyPlan)));
+    if (amt <= 0) continue;
+    items.push({
+      id: debt.id,
+      kind: 'debt',
+      name: debt.name || 'Debt',
+      amount: amt,
+      remainingUnpaid: amt,
+      currentWho: 'joint',
+    });
+  }
+
+  // Sort largest first for clean subset search / display
+  items.sort((a, b) => b.amount - a.amount);
+
+  const targetP1 = plan.partner1FairShare;
+  let bestMask = 0;
+
+  if (items.length > 0 && items.length <= 18) {
+    let bestDiff = Infinity;
+    const n = items.length;
+    const totalCombos = 1 << n;
+    for (let mask = 0; mask < totalCombos; mask++) {
+      let sum = 0;
+      for (let i = 0; i < n; i++) {
+        if (mask & (1 << i)) sum += items[i].amount;
+      }
+      const diff = Math.abs(sum - targetP1);
+      if (diff < bestDiff - 0.005) {
+        bestDiff = diff;
+        bestMask = mask;
+      }
+    }
+  } else {
+    // Greedy fallback for >18 items
+    let sumP1 = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (Math.abs(sumP1 + items[i].amount - targetP1) <= Math.abs(sumP1 - targetP1)) {
+        sumP1 += items[i].amount;
+        bestMask |= 1 << i;
+      }
+    }
+  }
+
+  const recommendedP1 = [];
+  const recommendedP2 = [];
+  let p1AssignedTotal = 0;
+  let p2AssignedTotal = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    if (items.length <= 30 && (bestMask & (1 << i))) {
+      recommendedP1.push(items[i]);
+      p1AssignedTotal += items[i].amount;
+    } else {
+      recommendedP2.push(items[i]);
+      p2AssignedTotal += items[i].amount;
+    }
+  }
+
+  p1AssignedTotal = round2(p1AssignedTotal);
+  p2AssignedTotal = round2(p2AssignedTotal);
+
+  // Small monthly balancing transfer needed after assigning whole items
+  const assignedDiff = round2(p1AssignedTotal - targetP1);
+  let monthlyBalanceTransfer = null;
+  if (Math.abs(assignedDiff) >= 1) {
+    monthlyBalanceTransfer =
+      assignedDiff > 0
+        ? { from: 'partner2', to: 'partner1', amount: round2(assignedDiff) }
+        : { from: 'partner1', to: 'partner2', amount: round2(Math.abs(assignedDiff)) };
+  }
+
+  // Right-now catch-up advice for this month
+  const unpaidItems = items
+    .filter((it) => it.remainingUnpaid > 0.01)
+    .sort((a, b) => b.remainingUnpaid - a.remainingUnpaid);
+
+  let catchUpPartner = null;
+  let aheadPartner = null;
+  let catchUpAmount = 0;
+  let reimburseAmount = 0;
+
+  if (plan.partner2Remaining > 0.5 && plan.partner1Remaining <= plan.partner2Remaining) {
+    catchUpPartner = 'partner2';
+    catchUpAmount = plan.partner2Remaining;
+    if (plan.partner1Remaining < -0.5) {
+      aheadPartner = 'partner1';
+      reimburseAmount = round2(Math.abs(plan.partner1Remaining));
+    }
+  } else if (plan.partner1Remaining > 0.5 && plan.partner2Remaining < plan.partner1Remaining) {
+    catchUpPartner = 'partner1';
+    catchUpAmount = plan.partner1Remaining;
+    if (plan.partner2Remaining < -0.5) {
+      aheadPartner = 'partner2';
+      reimburseAmount = round2(Math.abs(plan.partner2Remaining));
+    }
+  }
+
+  // Pick specific unpaid items for catchUpPartner to cover next
+  const suggestedNextToPay = [];
+  let coveredSoFar = 0;
+  if (catchUpPartner && catchUpAmount > 0) {
+    for (const item of unpaidItems) {
+      if (coveredSoFar >= catchUpAmount - 0.5) break;
+      suggestedNextToPay.push({
+        id: item.id,
+        kind: item.kind,
+        name: item.name,
+        amount: item.remainingUnpaid,
+      });
+      coveredSoFar = round2(coveredSoFar + item.remainingUnpaid);
+    }
+  }
+
+  return {
+    plan,
+    recommendedP1,
+    recommendedP2,
+    p1AssignedTotal,
+    p2AssignedTotal,
+    monthlyBalanceTransfer,
+    catchUpPartner,
+    aheadPartner,
+    catchUpAmount,
+    reimburseAmount,
+    suggestedNextToPay,
   };
 }
 

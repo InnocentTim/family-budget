@@ -161,3 +161,57 @@ test('computeGoalProgress & mergeStates handle concurrent save/spend entries cle
   assert.equal(progress.percent, 40);
   assert.equal(progress.isReached, false);
 });
+
+import { computeBillReallocationAdvice } from '../js/state.js';
+
+test('leftoverMode ratio_2_1 and fixed_street compute Savings Pot and Street Money accurately', () => {
+  const s = createEmptyState();
+  s.transactions.inc1 = { id: 'inc1', type: 'income', amount: 3200, who: 'partner1', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.transactions.inc2 = { id: 'inc2', type: 'income', amount: 2800, who: 'partner2', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.bills.rent = { id: 'rent', name: 'Rent', amount: 1500, who: 'partner1', updatedAt: 100, deleted: false };
+  s.budgets.food = { id: 'food', name: 'Groceries', category: 'groceries', monthlyLimit: 700, updatedAt: 100, deleted: false };
+  s.debts.omni = { id: 'omni', name: 'Omni', startingBalance: 10000, monthlyPlan: 1000, paidAmount: 0, updatedAt: 100, deleted: false };
+  // Total income = 6000, Shared costs = 3200, Household Leftover = 2800
+
+  // Default (no explicit mode, no fixed amounts) -> 2/3 savings, 1/3 street
+  const planRatio = computeFairSplitPlan(s, '2026-12');
+  assert.equal(planRatio.leftoverMode, 'ratio_2_1');
+  assert.equal(planRatio.householdLeftover, 2800);
+  assert.equal(planRatio.savingsPotMonthly, 1866.67);
+  assert.equal(planRatio.streetMoneyMonthly, 933.33);
+  assert.equal(planRatio.unallocatedLeftover, 0);
+
+  // Fixed Street Money (700) -> Rest (2100) to Savings Pot
+  s.settings.leftoverMode = 'fixed_street';
+  s.settings.streetMoneyMonthly = 700;
+  const planFixedStreet = computeFairSplitPlan(s, '2026-12');
+  assert.equal(planFixedStreet.streetMoneyMonthly, 700);
+  assert.equal(planFixedStreet.savingsPotMonthly, 2100);
+  assert.equal(planFixedStreet.unallocatedLeftover, 0);
+});
+
+test('computeBillReallocationAdvice recommends balanced bill assignments and catch-up items', () => {
+  const s = createEmptyState();
+  s.transactions.inc1 = { id: 'inc1', type: 'income', amount: 3200, who: 'partner1', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.transactions.inc2 = { id: 'inc2', type: 'income', amount: 2800, who: 'partner2', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.bills.rent = { id: 'rent', name: 'Rent', amount: 1500, who: 'partner1', paidMonths: { '2026-12': true }, updatedAt: 100, deleted: false };
+  s.bills.elec = { id: 'elec', name: 'Electricity', amount: 300, who: 'joint', updatedAt: 100, deleted: false };
+  s.bills.daycare = { id: 'daycare', name: 'Daycare', amount: 450, who: 'partner2', updatedAt: 100, deleted: false };
+  s.budgets.food = { id: 'food', name: 'Groceries', category: 'groceries', monthlyLimit: 700, updatedAt: 100, deleted: false };
+  s.debts.omni = { id: 'omni', name: 'Omni', startingBalance: 10000, monthlyPlan: 1000, paidAmount: 1000, updatedAt: 100, deleted: false };
+
+  // Partner 1 paid Rent (1500) + Omni (1000) = 2500 (ahead of fair share ~2106.54)
+  s.transactions.tx1 = { id: 'billtx_rent_2026-12', type: 'expense', amount: 1500, billId: 'rent', who: 'partner1', date: '2026-12-02', updatedAt: 100, deleted: false };
+  s.transactions.tx2 = { id: 'tx_omni', type: 'expense', amount: 1000, category: 'debt', who: 'partner1', date: '2026-12-03', updatedAt: 100, deleted: false };
+
+  const advice = computeBillReallocationAdvice(s, '2026-12');
+  assert.equal(advice.catchUpPartner, 'partner2');
+  assert.equal(advice.aheadPartner, 'partner1');
+  assert.ok(advice.reimburseAmount > 0, 'Should report reimbursement amount to ahead partner');
+  assert.ok(advice.suggestedNextToPay.length > 0, 'Should suggest specific unpaid items to cover next');
+  assert.ok(advice.recommendedP1.length > 0 && advice.recommendedP2.length > 0, 'Should partition shared items between both partners');
+  assert.equal(
+    Math.round((advice.p1AssignedTotal + advice.p2AssignedTotal) * 100) / 100,
+    advice.plan.totalSharedCosts
+  );
+});

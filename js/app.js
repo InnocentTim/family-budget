@@ -556,6 +556,8 @@ const uiCtx = {
   showToast,
   openSheet,
   closeSheet,
+  openTxSheet: (type, txId, opts) => openTxSheet(type, txId, opts),
+  openReceiptScanner: (opts) => openReceiptScanner(uiCtx, opts),
   renderAll: () => renderAll(),
 };
 
@@ -784,12 +786,14 @@ function setTxType(type) {
   renderTxCategoryControls();
 }
 
-function openTxSheet(type = 'expense', txId = null) {
+function openTxSheet(type = 'expense', txId = null, opts = {}) {
   const existing = txId ? state.transactions?.[txId] : null;
   document.getElementById('tx-id').value = existing ? existing.id : '';
 
   setTxType(existing ? existing.type : type || 'expense');
-  activeTxCategory = existing ? existing.category : (activeTxType === 'income' ? 'salary' : 'groceries');
+  activeTxCategory = existing
+    ? existing.category
+    : opts.category || (activeTxType === 'income' ? 'salary' : 'groceries');
   renderTxCategoryControls();
 
   const budgetSel = document.getElementById('tx-budget-select');
@@ -798,7 +802,7 @@ function openTxSheet(type = 'expense', txId = null) {
     budgetSel.innerHTML =
       '<option value="">Auto-match by category</option>' +
       budgets.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`).join('');
-    budgetSel.value = existing?.budgetId || '';
+    budgetSel.value = existing?.budgetId || opts.budgetId || '';
   }
 
   document.getElementById('tx-amount').value = existing ? existing.amount : '';
