@@ -145,7 +145,7 @@ export function renderFairSplitPlan(ctx) {
             ? `
           <div class="realloc-body">
             <div class="realloc-hint">Tap <strong>⇄</strong> to move &amp; lock any item (like Omni Loan or Groceries) to the other partner. To exclude a personal bill (like child allowance), edit it in <strong>Bills → Personal bill</strong>.</div>
-            <div class="realloc-grid">
+            <div class="realloc-grid" style="display:flex; flex-direction:column; gap:10px;">
               <div class="realloc-col">
                 <div class="realloc-col-head">${escapeHtml(p1)} pays <span class="tabular">(${escapeHtml(formatMoney(advice.p1AssignedTotal, cur))})</span></div>
                 ${p1List}
