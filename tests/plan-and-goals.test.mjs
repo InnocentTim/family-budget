@@ -262,3 +262,26 @@ test('splitPins locks Omni Loan to Partner 1 and Groceries to Partner 2 while op
   assert.equal(advice.recommendedP1.find((i) => i.id === 'omni').pinned, true);
   assert.equal(advice.recommendedP2.find((i) => i.id === 'food').pinned, true);
 });
+
+test('catch-up advice excludes already-paid debts this month and respects splitPins locks', () => {
+  const s = createEmptyState();
+  s.transactions.inc1 = { id: 'inc1', type: 'income', amount: 3200, who: 'partner1', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.transactions.inc2 = { id: 'inc2', type: 'income', amount: 2800, who: 'partner2', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.bills.rent = { id: 'rent', name: 'Rent', amount: 1500, who: 'partner1', paidMonths: { '2026-12': true }, updatedAt: 100, deleted: false };
+  s.bills.water = { id: 'water', name: 'Water', amount: 160, who: 'joint', updatedAt: 100, deleted: false };
+  s.budgets.food = { id: 'food', name: 'Food & Groceries', category: 'groceries', monthlyLimit: 700, updatedAt: 100, deleted: false };
+  s.debts.omni = { id: 'omni', name: 'Omni Loan', startingBalance: 10000, monthlyPlan: 700, paidAmount: 1015, updatedAt: 100, deleted: false };
+
+  // Partner 1 paid Rent (1500) + Omni Loan (1015) this month
+  s.transactions.tx_rent = { id: 'billtx_rent_2026-12', type: 'expense', amount: 1500, billId: 'rent', who: 'partner1', date: '2026-12-02', updatedAt: 100, deleted: false };
+  s.transactions.tx_omni = { id: 'tx_omni', type: 'expense', amount: 1015, category: 'debt', note: 'Omni Loan payment', who: 'partner1', date: '2026-12-03', updatedAt: 100, deleted: false };
+
+  s.settings.splitPins = { omni: 'partner1', food: 'partner2' };
+
+  const advice = computeBillReallocationAdvice(s, '2026-12');
+  const nextIds = advice.suggestedNextToPay.map((i) => i.id);
+  assert.ok(!nextIds.includes('omni'), 'Already-paid Omni Loan must NOT be suggested again this month');
+  assert.ok(nextIds.includes('water'), 'Unpaid Water bill should be suggested');
+  const foodItem = advice.suggestedNextToPay.find((i) => i.id === 'food');
+  assert.ok(foodItem && foodItem.lockedToCatchUp === true, 'Locked Food & Groceries should be tagged lockedToCatchUp');
+});

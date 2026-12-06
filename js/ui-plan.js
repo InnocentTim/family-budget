@@ -70,25 +70,36 @@ export function renderFairSplitPlan(ctx) {
   if (plan.hasIncome && advice.catchUpPartner && advice.catchUpAmount >= 1) {
     const behindName = advice.catchUpPartner === 'partner1' ? p1 : p2;
     const aheadName = advice.aheadPartner === 'partner1' ? p1 : advice.aheadPartner === 'partner2' ? p2 : null;
-    const itemList = advice.suggestedNextToPay
-      .slice(0, 3)
-      .map((it) => `<strong>${escapeHtml(it.name)}</strong> (${escapeHtml(formatMoney(it.amount, cur))})`)
-      .join(', ');
+    const lockedItems = advice.suggestedNextToPay.filter((it) => it.lockedToCatchUp);
+    const otherItems = advice.suggestedNextToPay.filter((it) => !it.lockedToCatchUp);
+
+    const fmtItem = (it) =>
+      `<strong>${escapeHtml(it.name)}</strong> (${escapeHtml(formatMoney(it.amount, cur))} left)`;
 
     const parts = [];
-    if (itemList) {
-      parts.push(`<strong>${escapeHtml(behindName)}</strong> should cover ${itemList} next`);
+    if (otherItems.length > 0) {
+      parts.push(`<strong>${escapeHtml(behindName)}</strong> should cover ${otherItems.slice(0, 3).map(fmtItem).join(', ')}`);
+    }
+    if (lockedItems.length > 0) {
+      const lockedText = lockedItems.slice(0, 3).map(fmtItem).join(', ');
+      parts.push(
+        parts.length > 0
+          ? `plus finish locked ${lockedText}`
+          : `<strong>${escapeHtml(behindName)}</strong> just needs to spend her locked ${lockedText}`
+      );
     }
     if (aheadName && advice.reimburseAmount >= 1) {
       parts.push(
-        `${itemList ? 'and/or ' : `<strong>${escapeHtml(behindName)}</strong> can `}send <strong>${escapeHtml(formatMoney(advice.reimburseAmount, cur))}</strong> to <strong>${escapeHtml(aheadName)}</strong>`
+        parts.length > 0
+          ? `and/or send <strong>${escapeHtml(formatMoney(advice.reimburseAmount, cur))}</strong> to <strong>${escapeHtml(aheadName)}</strong>`
+          : `<strong>${escapeHtml(behindName)}</strong> can send <strong>${escapeHtml(formatMoney(advice.reimburseAmount, cur))}</strong> to <strong>${escapeHtml(aheadName)}</strong>`
       );
     }
     if (parts.length > 0) {
       adviceBannerHtml = `
         <div class="advice-box" data-testid="rebalance-advice">
           <div class="advice-title">💡 How to balance this month</div>
-          <div class="advice-text">${parts.join(' ')} to hit your ${plan.partner1SharePct.toFixed(0)}% / ${plan.partner2SharePct.toFixed(0)}% fair split.</div>
+          <div class="advice-text">${parts.join(', ')} to hit your ${plan.partner1SharePct.toFixed(0)}% / ${plan.partner2SharePct.toFixed(0)}% fair split.</div>
         </div>
       `;
     }

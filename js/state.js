@@ -1044,18 +1044,47 @@ export function computeBillReallocationAdvice(state, monthKey) {
     });
   }
 
-  for (const debt of Object.values(state?.debts || {})) {
-    if (!debt || debt.deleted) continue;
-    const summary = computeDebtSummary(debt, state);
-    if (summary.isDebtFree) continue;
+  const activeDebts = Object.values(state?.debts || {}).filter((d) => {
+    if (!d || d.deleted) return false;
+    return !computeDebtSummary(d, state).isDebtFree && safeNum(d.monthlyPlan) > 0;
+  });
+
+  const debtTxThisMonth = Object.values(state?.transactions || {}).filter(
+    (tx) => tx && !tx.deleted && tx.type === 'expense' && tx.category === 'debt' && getMonthKey(tx.date) === monthKey
+  );
+
+  for (const debt of activeDebts) {
     const amt = round2(Math.max(0, safeNum(debt.monthlyPlan)));
-    if (amt <= 0) continue;
+    let paidThisMonth = 0;
+
+    // 1. Check structured debt.payments for this month
+    for (const p of Object.values(debt.payments || {})) {
+      if (!p || p.deleted) continue;
+      if (getMonthKey(p.date) === monthKey) {
+        paidThisMonth += safeNum(p.amount);
+      }
+    }
+
+    // 2. Fallback to debt-category transactions in this month if no structured payments matched
+    if (paidThisMonth === 0 && debtTxThisMonth.length > 0) {
+      const debtNameLower = String(debt.name || '').toLowerCase();
+      for (const tx of debtTxThisMonth) {
+        const matchesThisDebt =
+          tx.debtId === debt.id ||
+          (debtNameLower && String(tx.note || '').toLowerCase().includes(debtNameLower)) ||
+          activeDebts.length === 1;
+        if (matchesThisDebt) {
+          paidThisMonth += safeNum(tx.amount);
+        }
+      }
+    }
+
     items.push({
       id: debt.id,
       kind: 'debt',
       name: debt.name || 'Debt',
       amount: amt,
-      remainingUnpaid: amt,
+      remainingUnpaid: round2(Math.max(0, amt - paidThisMonth)),
       currentWho: 'joint',
     });
   }
@@ -1175,17 +1204,22 @@ export function computeBillReallocationAdvice(state, monthKey) {
     }
   }
 
-  // Pick specific unpaid items for catchUpPartner to cover next
+  // Pick specific unpaid items for catchUpPartner to cover next (never suggest items locked to the other partner)
   const suggestedNextToPay = [];
   let coveredSoFar = 0;
   if (catchUpPartner && catchUpAmount > 0) {
-    for (const item of unpaidItems) {
+    const eligibleUnpaid = unpaidItems.filter((item) => {
+      const pin = splitPins[item.id];
+      return !pin || pin === catchUpPartner;
+    });
+    for (const item of eligibleUnpaid) {
       if (coveredSoFar >= catchUpAmount - 0.5) break;
       suggestedNextToPay.push({
         id: item.id,
         kind: item.kind,
         name: item.name,
         amount: item.remainingUnpaid,
+        lockedToCatchUp: splitPins[item.id] === catchUpPartner,
       });
       coveredSoFar = round2(coveredSoFar + item.remainingUnpaid);
     }
