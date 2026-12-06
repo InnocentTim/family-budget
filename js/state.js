@@ -1063,49 +1063,78 @@ export function computeBillReallocationAdvice(state, monthKey) {
   // Sort largest first for clean subset search / display
   items.sort((a, b) => b.amount - a.amount);
 
+  const splitPins =
+    state?.settings?.splitPins && typeof state.settings.splitPins === 'object'
+      ? state.settings.splitPins
+      : {};
+
+  const recommendedP1 = [];
+  const recommendedP2 = [];
+  const flexibleItems = [];
+  let baseP1 = 0;
+  let baseP2 = 0;
+
+  for (const item of items) {
+    const pin = splitPins[item.id];
+    if (pin === 'partner1') {
+      recommendedP1.push({ ...item, pinned: true });
+      baseP1 += item.amount;
+    } else if (pin === 'partner2') {
+      recommendedP2.push({ ...item, pinned: true });
+      baseP2 += item.amount;
+    } else {
+      flexibleItems.push(item);
+    }
+  }
+
   const targetP1 = plan.partner1FairShare;
+  const remainingTargetP1 = targetP1 - baseP1;
   let bestMask = 0;
 
-  if (items.length > 0 && items.length <= 18) {
+  if (flexibleItems.length > 0 && flexibleItems.length <= 18) {
     let bestDiff = Infinity;
-    const n = items.length;
+    const n = flexibleItems.length;
     const totalCombos = 1 << n;
     for (let mask = 0; mask < totalCombos; mask++) {
       let sum = 0;
       for (let i = 0; i < n; i++) {
-        if (mask & (1 << i)) sum += items[i].amount;
+        if (mask & (1 << i)) sum += flexibleItems[i].amount;
       }
-      const diff = Math.abs(sum - targetP1);
+      const diff = Math.abs(sum - remainingTargetP1);
       if (diff < bestDiff - 0.005) {
         bestDiff = diff;
         bestMask = mask;
       }
     }
   } else {
-    // Greedy fallback for >18 items
+    // Greedy fallback for >18 flexible items
     let sumP1 = 0;
-    for (let i = 0; i < items.length; i++) {
-      if (Math.abs(sumP1 + items[i].amount - targetP1) <= Math.abs(sumP1 - targetP1)) {
-        sumP1 += items[i].amount;
+    for (let i = 0; i < flexibleItems.length; i++) {
+      if (
+        Math.abs(sumP1 + flexibleItems[i].amount - remainingTargetP1) <=
+        Math.abs(sumP1 - remainingTargetP1)
+      ) {
+        sumP1 += flexibleItems[i].amount;
         bestMask |= 1 << i;
       }
     }
   }
 
-  const recommendedP1 = [];
-  const recommendedP2 = [];
-  let p1AssignedTotal = 0;
-  let p2AssignedTotal = 0;
+  let p1AssignedTotal = baseP1;
+  let p2AssignedTotal = baseP2;
 
-  for (let i = 0; i < items.length; i++) {
-    if (items.length <= 30 && (bestMask & (1 << i))) {
-      recommendedP1.push(items[i]);
-      p1AssignedTotal += items[i].amount;
+  for (let i = 0; i < flexibleItems.length; i++) {
+    if (flexibleItems.length <= 30 && (bestMask & (1 << i))) {
+      recommendedP1.push({ ...flexibleItems[i], pinned: false });
+      p1AssignedTotal += flexibleItems[i].amount;
     } else {
-      recommendedP2.push(items[i]);
-      p2AssignedTotal += items[i].amount;
+      recommendedP2.push({ ...flexibleItems[i], pinned: false });
+      p2AssignedTotal += flexibleItems[i].amount;
     }
   }
+
+  recommendedP1.sort((a, b) => b.amount - a.amount);
+  recommendedP2.sort((a, b) => b.amount - a.amount);
 
   p1AssignedTotal = round2(p1AssignedTotal);
   p2AssignedTotal = round2(p2AssignedTotal);

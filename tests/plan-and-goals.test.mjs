@@ -238,3 +238,27 @@ test('personal bills (isPersonal: true) are excluded from Fair Split and Who-Pay
   const allSuggestedIds = [...advice.recommendedP1, ...advice.recommendedP2].map((i) => i.id);
   assert.ok(!allSuggestedIds.includes('child'), 'Personal bill must NEVER appear in Who-Pays-What reallocation');
 });
+
+test('splitPins locks Omni Loan to Partner 1 and Groceries to Partner 2 while optimizing remaining items', () => {
+  const s = createEmptyState();
+  s.transactions.inc1 = { id: 'inc1', type: 'income', amount: 3200, who: 'partner1', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.transactions.inc2 = { id: 'inc2', type: 'income', amount: 2800, who: 'partner2', date: '2026-12-01', updatedAt: 100, deleted: false };
+  s.bills.rent = { id: 'rent', name: 'Rent', amount: 1500, who: 'partner1', updatedAt: 100, deleted: false };
+  s.bills.elec = { id: 'elec', name: 'Electricity', amount: 300, who: 'joint', updatedAt: 100, deleted: false };
+  s.budgets.food = { id: 'food', name: 'Food & Groceries', category: 'groceries', monthlyLimit: 700, updatedAt: 100, deleted: false };
+  s.debts.omni = { id: 'omni', name: 'Omni Loan', startingBalance: 10000, monthlyPlan: 1015, paidAmount: 0, updatedAt: 100, deleted: false };
+
+  s.settings.splitPins = {
+    omni: 'partner1',
+    food: 'partner2',
+  };
+
+  const advice = computeBillReallocationAdvice(s, '2026-12');
+  const p1Ids = advice.recommendedP1.map((i) => i.id);
+  const p2Ids = advice.recommendedP2.map((i) => i.id);
+
+  assert.ok(p1Ids.includes('omni'), 'Omni Loan stays locked to Partner 1');
+  assert.ok(p2Ids.includes('food'), 'Food & Groceries stays locked to Partner 2');
+  assert.equal(advice.recommendedP1.find((i) => i.id === 'omni').pinned, true);
+  assert.equal(advice.recommendedP2.find((i) => i.id === 'food').pinned, true);
+});

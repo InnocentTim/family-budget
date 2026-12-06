@@ -96,26 +96,36 @@ export function renderFairSplitPlan(ctx) {
 
   // Collapsible Recommended Monthly Who-Pays-What Plan
   const hasSharedItems = advice.recommendedP1.length > 0 || advice.recommendedP2.length > 0;
+  const hasPins = Object.keys(state.settings?.splitPins || {}).length > 0;
   let reallocationPanelHtml = '';
   if (hasSharedItems) {
+    const renderReallocItem = (it, currentSide) => {
+      const targetSide = currentSide === 'partner1' ? 'partner2' : 'partner1';
+      return `
+        <div class="realloc-item${it.pinned ? ' is-pinned' : ''}">
+          <span class="realloc-item-name">${it.pinned ? '🔒 ' : ''}${escapeHtml(it.name)}</span>
+          <span class="realloc-item-right">
+            <strong class="tabular">${escapeHtml(formatMoney(it.amount, cur))}</strong>
+            <button
+              type="button"
+              class="realloc-swap-btn"
+              data-swap-id="${escapeHtml(it.id)}"
+              data-swap-to="${targetSide}"
+              title="Move & lock to ${escapeHtml(targetSide === 'partner1' ? p1 : p2)}"
+            >⇄</button>
+          </span>
+        </div>
+      `;
+    };
+
     const p1List =
       advice.recommendedP1.length > 0
-        ? advice.recommendedP1
-            .map(
-              (it) =>
-                `<div class="realloc-item"><span>${escapeHtml(it.name)}</span><strong class="tabular">${escapeHtml(formatMoney(it.amount, cur))}</strong></div>`
-            )
-            .join('')
+        ? advice.recommendedP1.map((it) => renderReallocItem(it, 'partner1')).join('')
         : '<div class="realloc-empty">None assigned</div>';
 
     const p2List =
       advice.recommendedP2.length > 0
-        ? advice.recommendedP2
-            .map(
-              (it) =>
-                `<div class="realloc-item"><span>${escapeHtml(it.name)}</span><strong class="tabular">${escapeHtml(formatMoney(it.amount, cur))}</strong></div>`
-            )
-            .join('')
+        ? advice.recommendedP2.map((it) => renderReallocItem(it, 'partner2')).join('')
         : '<div class="realloc-empty">None assigned</div>';
 
     const transferNote = advice.monthlyBalanceTransfer
@@ -134,6 +144,7 @@ export function renderFairSplitPlan(ctx) {
           showReallocationDetails
             ? `
           <div class="realloc-body">
+            <div class="realloc-hint">Tap <strong>⇄</strong> to move &amp; lock any item (like Omni Loan or Groceries) to the other partner. To exclude a personal bill (like child allowance), edit it in <strong>Bills → Personal bill</strong>.</div>
             <div class="realloc-grid">
               <div class="realloc-col">
                 <div class="realloc-col-head">${escapeHtml(p1)} pays <span class="tabular">(${escapeHtml(formatMoney(advice.p1AssignedTotal, cur))})</span></div>
@@ -145,9 +156,16 @@ export function renderFairSplitPlan(ctx) {
               </div>
             </div>
             ${transferNote}
-            <button id="btn-apply-realloc" class="btn btn-sm btn-block" style="margin-top: 8px;" type="button">
-              Apply Suggested Owners to Bills
-            </button>
+            <div class="btn-row" style="margin-top: 8px;">
+              <button id="btn-apply-realloc" class="btn btn-sm" style="flex: 1;" type="button">
+                Apply Owners to Bills
+              </button>
+              ${
+                hasPins
+                  ? `<button id="btn-reset-pins" class="btn btn-sm" type="button">Reset Locks</button>`
+                  : ''
+              }
+            </div>
           </div>
         `
             : ''
@@ -298,6 +316,34 @@ export function renderFairSplitPlan(ctx) {
   document.getElementById('btn-toggle-realloc')?.addEventListener('click', () => {
     showReallocationDetails = !showReallocationDetails;
     renderFairSplitPlan(ctx);
+  });
+
+  container.querySelectorAll('[data-swap-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.swapId;
+      const to = btn.dataset.swapTo;
+      if (!id || (to !== 'partner1' && to !== 'partner2')) return;
+      const nextPins = { ...(state.settings?.splitPins || {}), [id]: to };
+      state.settings = {
+        ...state.settings,
+        splitPins: nextPins,
+        updatedAt: Date.now(),
+      };
+      ctx.renderAll();
+      ctx.scheduleBroadcast();
+      ctx.showToast(`Locked to ${to === 'partner1' ? p1 : p2} & recalculated split`, true);
+    });
+  });
+
+  document.getElementById('btn-reset-pins')?.addEventListener('click', () => {
+    state.settings = {
+      ...state.settings,
+      splitPins: {},
+      updatedAt: Date.now(),
+    };
+    ctx.renderAll();
+    ctx.scheduleBroadcast();
+    ctx.showToast('Cleared all locks — auto-balancing again');
   });
 
   document.getElementById('btn-apply-realloc')?.addEventListener('click', () => {
