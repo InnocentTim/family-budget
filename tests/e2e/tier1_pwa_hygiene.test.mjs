@@ -197,7 +197,7 @@ test('T1-11: manifest.json shortcut (./?action=scan) & sw.js family-budget-v2 pr
   );
 
   const swSrc = await fs.readFile(path.join(REPO_ROOT, 'sw.js'), 'utf8');
-  assert.match(swSrc, /family-budget-v2/, 'sw.js must define CACHE_NAME = family-budget-v2');
+  assert.match(swSrc, /family-budget-v[2-9]/, 'sw.js must define CACHE_NAME >= family-budget-v2');
 
   const requiredModules = [
     './js/state.js',
@@ -211,6 +211,7 @@ test('T1-11: manifest.json shortcut (./?action=scan) & sw.js family-budget-v2 pr
     './js/receipt-suggester.js',
     './js/ui-budgets.js',
     './js/ui-receipts.js',
+    './js/ui-plan.js',
     './js/app.js',
   ];
   for (const modPath of requiredModules) {

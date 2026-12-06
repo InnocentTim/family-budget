@@ -405,7 +405,7 @@ function toggleBillPaid(ctx, billId) {
           category: 'bills',
           billId: bill.id,
           note: `Bill: ${bill.name}`,
-          who: bill.who || ctx.getActiveRole(),
+          who: bill.who === 'partner1' || bill.who === 'partner2' ? bill.who : ctx.getActiveRole(),
           date: getDefaultDateForMonth(monthKey),
           createdAt: existingTx?.createdAt || now,
           updatedAt: now,

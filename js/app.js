@@ -17,6 +17,7 @@ import {
   makeId,
   mergeStates,
   computeMonthlySummary,
+  computeFairSplitPlan,
   formatMoney,
   getMonthKey,
   getTodayISO,
@@ -33,6 +34,11 @@ import {
   renderReceiptsTab,
   invalidateThumbCache,
 } from './ui-receipts.js';
+import {
+  renderFairSplitPlan,
+  renderGoalsSection,
+  wirePlanEvents,
+} from './ui-plan.js';
 
 const STORAGE_META_KEY = 'fb_meta_v1';
 const STORAGE_BYOK_KEY = 'fb_byok_v1';
@@ -541,8 +547,10 @@ const uiCtx = {
   getState: () => state,
   getCurrentMonth: () => currentMonth,
   getActiveRole: () => thisPhoneRole,
+  getThisPhoneRole: () => thisPhoneRole,
   getByokConfig: () => loadByokConfig(),
   mutateState,
+  scheduleBroadcast,
   syncReceiptThumb,
   fetchRemoteThumb,
   showToast,
@@ -555,7 +563,9 @@ const uiCtx = {
 function renderAll() {
   renderHeaderAndLabels();
   renderHome();
+  renderFairSplitPlan(uiCtx);
   renderProgressiveBudgets(uiCtx);
+  renderGoalsSection(uiCtx);
   renderReceiptsTab(uiCtx);
   renderBillsTab(uiCtx);
   renderDebtTab(uiCtx);
@@ -621,12 +631,14 @@ function renderHome() {
 
   const splitEl = document.getElementById('hero-partner-split');
   if (splitEl) {
-    const p1 = state.settings?.partner1 || 'Husband';
-    const p2 = state.settings?.partner2 || 'Wife';
-    splitEl.innerHTML = `
-      <span class="tabular">${escapeHtml(p1)}: ${escapeHtml(formatMoney(summary.partnerTotals.partner1, cur))}</span>
-      <span class="tabular">${escapeHtml(p2)}: ${escapeHtml(formatMoney(summary.partnerTotals.partner2, cur))}</span>
-    `;
+    const plan = computeFairSplitPlan(state, currentMonth);
+    if (plan.hasIncome) {
+      const p1 = state.settings?.partner1 || 'Husband';
+      const p2 = state.settings?.partner2 || 'Wife';
+      splitEl.innerHTML = `<span class="tabular">${escapeHtml(p1)} ${plan.partner1SharePct.toFixed(0)}% / ${escapeHtml(p2)} ${plan.partner2SharePct.toFixed(0)}%</span>`;
+    } else {
+      splitEl.innerHTML = '';
+    }
   }
 
   const allMonthTx = getMonthTransactions();
@@ -1081,6 +1093,7 @@ async function boot() {
   wireEvents();
   initBudgetsUI(uiCtx);
   initReceiptsUI(uiCtx);
+  wirePlanEvents(uiCtx);
 
   const initialRoom = resolveInitialRoom();
   await connectRoom(initialRoom, { announce: false });

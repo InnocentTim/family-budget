@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-budget-v2';
+const CACHE_NAME = 'family-budget-v3';
 const CDN_CACHE_NAME = 'family-budget-cdn-v2';
 
 const ASSETS = [
@@ -19,6 +19,7 @@ const ASSETS = [
   './js/receipt-suggester.js',
   './js/ui-budgets.js',
   './js/ui-receipts.js',
+  './js/ui-plan.js',
 ];
 
 self.addEventListener('install', (event) => {

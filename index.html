@@ -120,6 +120,12 @@
           </div>
         </div>
 
+        <!-- Fair Split & Household Leftover Plan -->
+        <div class="section-header">
+          <h2 class="section-title">Fair Split &amp; Leftover Plan</h2>
+        </div>
+        <div id="fair-split-container" data-testid="fair-split-container"></div>
+
         <!-- Progressive Food & Variable Budgets -->
         <div class="section-header">
           <div>
@@ -130,6 +136,24 @@
         </div>
 
         <div id="progressive-budgets-container" data-testid="progressive-budgets" class="budgets-stack"></div>
+
+        <!-- Savings Pots & Personal Budgets -->
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Savings Pots &amp; Personal Budgets</h2>
+            <div class="section-sub">Save toward shared pots or individual personal goals</div>
+          </div>
+          <button id="btn-new-goal" data-testid="btn-new-goal" class="btn btn-sm" type="button">+ Goal / Pot</button>
+        </div>
+
+        <div class="filter-row" id="goal-filters">
+          <button class="filter-chip active" data-goal-filter="all" type="button">All</button>
+          <button class="filter-chip" data-goal-filter="joint" type="button">Shared</button>
+          <button class="filter-chip" data-goal-filter="partner1" id="goal-filter-p1" type="button">Husband</button>
+          <button class="filter-chip" data-goal-filter="partner2" id="goal-filter-p2" type="button">Wife</button>
+        </div>
+
+        <div id="goals-container" data-testid="goals-container" class="budgets-stack"></div>
 
         <!-- Recent Activity -->
         <div class="section-header">
@@ -817,6 +841,122 @@
         <button id="btn-debt-pay-save" data-testid="btn-debt-pay-save" class="btn btn-primary btn-block" type="submit">
           Save Payment &amp; Sync Live
         </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 9: CREATE / EDIT GOAL OR PERSONAL BUDGET -->
+  <div id="goal-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="goal-sheet" data-testid="goal-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="goal-sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="goal-sheet-title" class="sheet-title">New Savings Pot / Personal Budget</h3>
+        <button id="goal-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="goal-form">
+        <input type="hidden" id="goal-id" />
+        <div class="inline-row">
+          <div class="field" style="flex: 1;">
+            <label for="goal-name">Name</label>
+            <input id="goal-name" class="input" type="text" maxlength="50" placeholder="e.g., Party Gifts, Savings Pot" required />
+          </div>
+          <div class="field" style="max-width: 84px;">
+            <label for="goal-icon">Icon</label>
+            <select id="goal-icon" class="select">
+              <option value="🎁">🎁</option>
+              <option value="🏦">🏦</option>
+              <option value="🚶">🚶</option>
+              <option value="🎯">🎯</option>
+              <option value="🛍️">🛍️</option>
+              <option value="✈️">✈️</option>
+              <option value="🚗">🚗</option>
+              <option value="🎉">🎉</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="goal-owner">Who handles this budget?</label>
+          <select id="goal-owner" class="select">
+            <option value="joint">Shared Household Pot</option>
+            <option value="partner1">Personal — Husband only</option>
+            <option value="partner2">Personal — Wife only</option>
+          </select>
+          <div class="helper-note">Personal budgets stay separate from shared household bills so they don't skew your fair split.</div>
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="goal-target">Target Amount (optional)</label>
+            <input id="goal-target" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 500.00" />
+          </div>
+          <div class="field">
+            <label for="goal-monthly">Save / Month (optional)</label>
+            <input id="goal-monthly" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 100.00" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="goal-due">Target Date (optional)</label>
+          <input id="goal-due" class="input" type="date" />
+        </div>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button id="goal-delete-btn" class="btn btn-danger" type="button" style="display: none;">Delete</button>
+          <button class="btn btn-primary" style="flex: 1;" type="submit">Save &amp; Sync Live</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 10: SAVE TO / SPEND FROM GOAL -->
+  <div id="goal-entry-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="goal-entry-sheet" data-testid="goal-entry-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="goal-entry-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="goal-entry-title" class="sheet-title">Save toward Goal</h3>
+        <button id="goal-entry-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="goal-entry-form">
+        <input type="hidden" id="goal-entry-goal-id" />
+        <input type="hidden" id="goal-entry-type" value="save" />
+        <div class="field">
+          <label for="goal-entry-amount">Amount</label>
+          <input id="goal-entry-amount" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0.01" placeholder="0.00" required />
+        </div>
+        <div class="inline-row">
+          <div class="field">
+            <label for="goal-entry-note">Note (optional)</label>
+            <input id="goal-entry-note" class="input" type="text" maxlength="60" placeholder="e.g., Payday set-aside or Gift" />
+          </div>
+          <div class="field">
+            <label for="goal-entry-date">Date</label>
+            <input id="goal-entry-date" class="input" type="date" required />
+          </div>
+        </div>
+        <button id="goal-entry-submit" class="btn btn-primary btn-block" type="submit">Add to Pot &amp; Sync</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BOTTOM SHEET 11: LEFTOVER ALLOCATION PLAN (SAVINGS POT & STREET MONEY) -->
+  <div id="leftover-sheet-backdrop" class="sheet-backdrop" aria-hidden="true">
+    <div id="leftover-sheet" data-testid="leftover-sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="leftover-sheet-title">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h3 id="leftover-sheet-title" class="sheet-title">Monthly Leftover Plan</h3>
+        <button id="leftover-sheet-close" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <form id="leftover-form">
+        <p class="settings-desc">Decide how much of your monthly leftover goes into your Savings Pot and Street / Pocket Money.</p>
+        <div class="field">
+          <label for="leftover-savings-input">🏦 Monthly Savings Pot</label>
+          <input id="leftover-savings-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 400.00" />
+        </div>
+        <div class="field">
+          <label for="leftover-street-input">🚶 Monthly Street / Pocket Money</label>
+          <input id="leftover-street-input" class="input tabular" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 300.00" />
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Save Plan &amp; Sync Live</button>
       </form>
     </div>
   </div>

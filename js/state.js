@@ -93,6 +93,7 @@ export function createEmptyState() {
     budgets: {},
     receipts: {},
     merchantRules: {},
+    goals: {},
   };
 }
 
@@ -150,6 +151,7 @@ function normalizeState(raw) {
     budgets: raw.budgets && typeof raw.budgets === 'object' ? raw.budgets : {},
     receipts: raw.receipts && typeof raw.receipts === 'object' ? raw.receipts : {},
     merchantRules: raw.merchantRules && typeof raw.merchantRules === 'object' ? raw.merchantRules : {},
+    goals: raw.goals && typeof raw.goals === 'object' ? raw.goals : {},
   };
 }
 
@@ -382,10 +384,27 @@ function mergeDebtRecord(localDebt, remoteDebt) {
   return nextDebt;
 }
 
+function mergeGoalRecord(localGoal, remoteGoal) {
+  if (canonicalStringify(localGoal) === canonicalStringify(remoteGoal)) {
+    return localGoal;
+  }
+  const omitKeys = ['entries', 'updatedAt'];
+  const winner = pickLwwRecord(localGoal, remoteGoal, omitKeys);
+  const localEntries = localGoal?.entries && typeof localGoal.entries === 'object' ? localGoal.entries : {};
+  const remoteEntries = remoteGoal?.entries && typeof remoteGoal.entries === 'object' ? remoteGoal.entries : {};
+  const entriesMerge = mergeRecordMap(localEntries, remoteEntries);
+  const maxUpdatedAt = Math.max(safeNum(localGoal?.updatedAt), safeNum(remoteGoal?.updatedAt));
+  return {
+    ...winner,
+    entries: entriesMerge.merged,
+    updatedAt: maxUpdatedAt,
+  };
+}
+
 /**
  * Merges a remote state snapshot into local state using LWW timestamps.
- * Seamlessly upgrades v1 states to v2, merges all 7 record maps, and merges
- * `bill.paidMonths` and `debt.payments` non-destructively.
+ * Seamlessly upgrades v1 states to v2, merges all record maps, and merges
+ * `bill.paidMonths`, `debt.payments`, and `goal.entries` non-destructively.
  * Returns `{ state, changed, remoteDiff }`.
  */
 export function mergeStates(localState, remoteState) {
@@ -398,6 +417,7 @@ export function mergeStates(localState, remoteState) {
     budgets: [],
     receipts: [],
     merchantRules: [],
+    goals: [],
   };
 
   if (!remoteState || typeof remoteState !== 'object') {
@@ -413,6 +433,7 @@ export function mergeStates(localState, remoteState) {
   const budgetMerge = mergeRecordMap(base.budgets, incoming.budgets);
   const receiptMerge = mergeRecordMap(base.receipts, incoming.receipts);
   const ruleMerge = mergeRecordMap(base.merchantRules, incoming.merchantRules);
+  const goalMerge = mergeRecordMap(base.goals, incoming.goals, mergeGoalRecord);
 
   const winningSettings = pickLwwRecord(base.settings, incoming.settings);
   const settings = {
@@ -429,7 +450,8 @@ export function mergeStates(localState, remoteState) {
     debtMerge.changedKeys.length > 0 ||
     budgetMerge.changedKeys.length > 0 ||
     receiptMerge.changedKeys.length > 0 ||
-    ruleMerge.changedKeys.length > 0;
+    ruleMerge.changedKeys.length > 0 ||
+    goalMerge.changedKeys.length > 0;
 
   return {
     state: {
@@ -442,6 +464,7 @@ export function mergeStates(localState, remoteState) {
       budgets: budgetMerge.merged,
       receipts: receiptMerge.merged,
       merchantRules: ruleMerge.merged,
+      goals: goalMerge.merged,
     },
     changed,
     remoteDiff: {
@@ -452,6 +475,7 @@ export function mergeStates(localState, remoteState) {
       budgets: budgetMerge.changedKeys,
       receipts: receiptMerge.changedKeys,
       merchantRules: ruleMerge.changedKeys,
+      goals: goalMerge.changedKeys,
     },
   };
 }
@@ -719,6 +743,212 @@ export function computeDebtSummary(debt, state) {
     estMonths,
     isDebtFree,
     etaLabel,
+  };
+}
+
+/**
+ * Computes live progress for a personal or shared savings goal / budget pot.
+ */
+export function computeGoalProgress(goal) {
+  if (!goal || goal.deleted) {
+    return {
+      targetAmount: 0,
+      totalSaved: 0,
+      totalSpent: 0,
+      currentBalance: 0,
+      remainingToTarget: 0,
+      percent: 0,
+      isReached: false,
+      monthlySaveTarget: 0,
+    };
+  }
+  const targetAmount = round2(Math.max(0, safeNum(goal.targetAmount)));
+  const monthlySaveTarget = round2(Math.max(0, safeNum(goal.monthlySaveTarget)));
+  let totalSaved = 0;
+  let totalSpent = 0;
+
+  for (const entry of Object.values(goal.entries || {})) {
+    if (!entry || entry.deleted) continue;
+    const amt = Math.max(0, safeNum(entry.amount));
+    if (entry.type === 'spend') {
+      totalSpent += amt;
+    } else {
+      totalSaved += amt;
+    }
+  }
+
+  totalSaved = round2(totalSaved);
+  totalSpent = round2(totalSpent);
+  const currentBalance = round2(totalSaved - totalSpent);
+  const remainingToTarget = targetAmount > 0 ? round2(Math.max(0, targetAmount - totalSaved)) : 0;
+  const percent = targetAmount > 0 ? round2(Math.min(100, (totalSaved / targetAmount) * 100)) : 0;
+  const isReached = targetAmount > 0 && totalSaved >= targetAmount;
+
+  return {
+    targetAmount,
+    totalSaved,
+    totalSpent,
+    currentBalance,
+    remainingToTarget,
+    percent,
+    isReached,
+    monthlySaveTarget,
+  };
+}
+
+/**
+ * Computes income-proportional Fair Split advice, accurate per-partner paid
+ * totals (including bills and debt payments), and leftover allocation
+ * (Savings Pot + Street Money + Unallocated Cushion).
+ */
+export function computeFairSplitPlan(state, monthKey) {
+  let partner1Income = 0;
+  let partner2Income = 0;
+  let jointIncome = 0;
+
+  let partner1Paid = 0;
+  let partner2Paid = 0;
+  let jointPaid = 0;
+
+  const billIdsWithTx = new Set();
+
+  for (const [key, tx] of Object.entries(state?.transactions || {})) {
+    if (!tx || tx.deleted) continue;
+    if (getMonthKey(tx.date) !== monthKey) continue;
+    const amt = safeNum(tx.amount);
+
+    if (tx.type === 'income') {
+      if (tx.who === 'partner1') partner1Income += amt;
+      else if (tx.who === 'partner2') partner2Income += amt;
+      else jointIncome += amt;
+    } else if (tx.type === 'expense') {
+      // Skip personal-goal-only withdrawals from shared household contribution tracking
+      if (tx.personalGoalOnly) continue;
+      if (tx.billId) billIdsWithTx.add(tx.billId);
+      const idStr = String(tx.id || key || '');
+      if (idStr.startsWith('billtx_')) {
+        const parts = idStr.split('_');
+        if (parts.length >= 3) billIdsWithTx.add(parts.slice(1, -1).join('_'));
+      }
+
+      if (tx.who === 'partner1') partner1Paid += amt;
+      else if (tx.who === 'partner2') partner2Paid += amt;
+      else jointPaid += amt;
+    }
+  }
+
+  for (const inc of Object.values(state?.income || {})) {
+    if (!inc || inc.deleted) continue;
+    if (inc.month && inc.month !== monthKey) continue;
+    const hasActual = inc.actual !== undefined && inc.actual !== null && inc.actual !== '';
+    const amt = safeNum(hasActual ? inc.actual : inc.planned);
+    if (inc.who === 'partner1') partner1Income += amt;
+    else if (inc.who === 'partner2') partner2Income += amt;
+    else jointIncome += amt;
+  }
+
+  // Include any bill marked paid in paidMonths without a linked transaction
+  let plannedBills = 0;
+  for (const bill of Object.values(state?.bills || {})) {
+    if (!bill || bill.deleted) continue;
+    const amt = Math.max(0, safeNum(bill.amount));
+    plannedBills += amt;
+    if (bill.paidMonths?.[monthKey] && !billIdsWithTx.has(bill.id)) {
+      if (bill.who === 'partner1') partner1Paid += amt;
+      else if (bill.who === 'partner2') partner2Paid += amt;
+      else jointPaid += amt;
+    }
+  }
+
+  // Shared progressive variable budget caps (e.g. Food/Groceries, Fuel)
+  let sharedVariableCaps = 0;
+  for (const budget of Object.values(state?.budgets || {})) {
+    if (!budget || budget.deleted) continue;
+    sharedVariableCaps += Math.max(0, safeNum(budget.monthlyLimit));
+  }
+
+  // Active debt monthly plans
+  let sharedDebtPlans = 0;
+  for (const debt of Object.values(state?.debts || {})) {
+    if (!debt || debt.deleted) continue;
+    const summary = computeDebtSummary(debt, state);
+    if (!summary.isDebtFree) {
+      sharedDebtPlans += Math.max(0, safeNum(debt.monthlyPlan));
+    }
+  }
+
+  // Personal goals monthly targets & this-month contributions
+  let partner1PersonalMonthly = 0;
+  let partner2PersonalMonthly = 0;
+  for (const goal of Object.values(state?.goals || {})) {
+    if (!goal || goal.deleted) continue;
+    const mTarget = Math.max(0, safeNum(goal.monthlySaveTarget));
+    if (goal.owner === 'partner1') partner1PersonalMonthly += mTarget;
+    else if (goal.owner === 'partner2') partner2PersonalMonthly += mTarget;
+  }
+
+  partner1Income = round2(partner1Income);
+  partner2Income = round2(partner2Income);
+  jointIncome = round2(jointIncome);
+  const totalIncome = round2(partner1Income + partner2Income + jointIncome);
+
+  const effP1Income = round2(partner1Income + jointIncome / 2);
+  const effP2Income = round2(partner2Income + jointIncome / 2);
+  const hasIncome = totalIncome > 0;
+
+  const partner1SharePct = hasIncome ? round2((effP1Income / totalIncome) * 100) : 50;
+  const partner2SharePct = round2(100 - partner1SharePct);
+
+  plannedBills = round2(plannedBills);
+  sharedVariableCaps = round2(sharedVariableCaps);
+  sharedDebtPlans = round2(sharedDebtPlans);
+  const totalSharedCosts = round2(plannedBills + sharedVariableCaps + sharedDebtPlans);
+
+  const partner1FairShare = round2(totalSharedCosts * (partner1SharePct / 100));
+  const partner2FairShare = round2(totalSharedCosts - partner1FairShare);
+
+  partner1Paid = round2(partner1Paid);
+  partner2Paid = round2(partner2Paid);
+  jointPaid = round2(jointPaid);
+
+  const partner1Remaining = round2(partner1FairShare - partner1Paid);
+  const partner2Remaining = round2(partner2FairShare - partner2Paid);
+
+  const partner1PersonalLeftover = round2(effP1Income - partner1FairShare - partner1PersonalMonthly);
+  const partner2PersonalLeftover = round2(effP2Income - partner2FairShare - partner2PersonalMonthly);
+
+  const householdLeftover = round2(totalIncome - totalSharedCosts);
+  const savingsPotMonthly = round2(Math.max(0, safeNum(state?.settings?.savingsPotMonthly)));
+  const streetMoneyMonthly = round2(Math.max(0, safeNum(state?.settings?.streetMoneyMonthly)));
+  const unallocatedLeftover = round2(householdLeftover - savingsPotMonthly - streetMoneyMonthly);
+
+  return {
+    hasIncome,
+    partner1Income,
+    partner2Income,
+    jointIncome,
+    totalIncome,
+    plannedBills,
+    sharedVariableCaps,
+    sharedDebtPlans,
+    totalSharedCosts,
+    partner1SharePct,
+    partner2SharePct,
+    partner1FairShare,
+    partner2FairShare,
+    partner1Paid,
+    partner2Paid,
+    jointPaid,
+    partner1Remaining,
+    partner2Remaining,
+    partner1PersonalMonthly: round2(partner1PersonalMonthly),
+    partner2PersonalMonthly: round2(partner2PersonalMonthly),
+    partner1PersonalLeftover,
+    partner2PersonalLeftover,
+    householdLeftover,
+    savingsPotMonthly,
+    streetMoneyMonthly,
+    unallocatedLeftover,
   };
 }
 
